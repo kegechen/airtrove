@@ -19,6 +19,7 @@ import type {
 } from '@tftt/airfin-core'
 import { createGenreGroups, musicGenreArtwork } from '../domain/music-genres'
 import { FETCHED_SUBTITLE_STORAGE_ID } from '../domain/subtitle-search'
+import type { LanPlaybackResolver } from '../ports'
 import type { LibraryDeps } from '../usecases/deps'
 import { storedFilePlayback } from '../usecases/library-files'
 import { readTrackLyrics } from '../usecases/lyrics'
@@ -100,22 +101,46 @@ export function createJellyfinLyrics(deps: JellyfinGatewayDeps, credentialsSecre
 export function createJellyfinStorageRegistry(
   deps: JellyfinGatewayDeps,
   credentialsSecret: () => string,
+  lanResolver?: LanPlaybackResolver,
 ): StorageRegistry {
   return {
     get(storageId) {
       if (storageId === FETCHED_SUBTITLE_STORAGE_ID) return fetchedSubtitleStorage(deps)
-      const playTarget = async (key: string): Promise<PlayTarget> => {
+      const cloudPlayTarget = async (key: string): Promise<PlayTarget> => {
         const access = await storedFilePlayback(deps, credentialsSecret(), storageId, key)
         return access.kind === 'redirect'
           ? { mode: 'redirect', url: access.location }
           : { mode: 'proxy', url: access.request.url, headers: access.request.headers }
+      }
+      const playTarget = async (key: string): Promise<PlayTarget> => {
+        if (lanResolver) {
+          try {
+            const file = await deps.libraryCatalog?.getFileByStorageRemote?.(storageId, key)
+            const lanUrl = await lanResolver.resolve({
+              storageId,
+              remoteId: key,
+              remotePath: file?.path ?? key,
+              fileName: file?.name ?? key.split('/').pop() ?? key,
+              sizeBytes: file?.sizeBytes ?? 0,
+            })
+            if (lanUrl) return { mode: 'redirect', url: lanUrl }
+          } catch (error) {
+            console.warn(
+              JSON.stringify({
+                event: 'jellyfin.lan_resolve.failed',
+                errorClass: error instanceof Error ? error.name : 'UnknownError',
+              }),
+            )
+          }
+        }
+        return cloudPlayTarget(key)
       }
       const rangeTargets = new Map<string, Promise<PlayTarget>>()
       return {
         storageId,
         getPlayTarget: playTarget,
         async readSmallFile(key) {
-          const target = await playTarget(key)
+          const target = await cloudPlayTarget(key)
           const response = await fetch(target.url, target.mode === 'proxy' ? { headers: target.headers } : undefined)
           if (!response.ok)
             throw new Error(`Reading ${key} from storage ${storageId} failed with HTTP ${response.status}.`)
@@ -124,7 +149,7 @@ export function createJellyfinStorageRegistry(
         async readRange(key, offset, length) {
           let target = rangeTargets.get(key)
           if (!target) {
-            target = playTarget(key)
+            target = cloudPlayTarget(key)
             rangeTargets.set(key, target)
           }
           return readStoredRange(await target, offset, length)

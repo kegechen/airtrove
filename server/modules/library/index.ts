@@ -51,6 +51,8 @@ export type {
   DueMusicArtwork,
   FilePlacement,
   ItemCardsRepo,
+  LanPlaybackResolver,
+  LanPlaybackTargetInput,
   Library,
   LibraryCatalog,
   LibraryCollection,

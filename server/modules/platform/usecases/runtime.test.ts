@@ -77,6 +77,8 @@ describe('resolveRuntime', () => {
       downloaderOrder: [],
       storageRouting: {},
       pauseLimitMinutes: 30,
+      lanDirectPlayEnabled: true,
+      lanDirectPlayIpv4: true,
     })
   })
 
@@ -138,6 +140,8 @@ describe('updateInstanceSettings', () => {
         trakt: { clientId: 'client', clientSecret: 'trakt-secret' },
         stremioLiveStreamLimit: 4,
         pauseLimitMinutes: 90,
+        lanDirectPlayEnabled: false,
+        lanDirectPlayIpv4: false,
       },
       NOW,
     )
@@ -159,6 +163,8 @@ describe('updateInstanceSettings', () => {
         downloaderOrder: [ORDER_B, ORDER_A],
         storageRouting: {},
         pauseLimitMinutes: 90,
+        lanDirectPlayEnabled: false,
+        lanDirectPlayIpv4: false,
       },
     })
 

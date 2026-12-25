@@ -119,6 +119,60 @@ describe('Jellyfin host adapters', () => {
     await expect(provider?.readSmallFile('Movies/B.srt')).rejects.toThrow('failed with HTTP 404')
   })
 
+  it('prefers LAN direct redirect for getPlayTarget while keeping readSmallFile and readRange on cloud', async () => {
+    const { deps } = await fakeDeps()
+    const withCatalog = {
+      ...deps,
+      libraryCatalog: {
+        getFileByStorageRemote: vi.fn(async () => ({
+          storageId: 'storage-1',
+          key: 'Movies/A.mkv',
+          path: 'Movies/A.mkv',
+          name: 'A.mkv',
+          sizeBytes: 123_456_789,
+        })),
+      },
+    } as unknown as Deps
+    const resolve = vi
+      .fn()
+      .mockResolvedValueOnce('http://192.168.1.50:18920/lan/v1/stream/tok/A.mkv')
+      .mockRejectedValueOnce(new Error('rpc timeout'))
+    const provider = createJellyfinStorageRegistry(withCatalog, () => SECRET, { resolve }).get('storage-1')
+
+    expect(await provider?.getPlayTarget('Movies/A.mkv')).toEqual({
+      mode: 'redirect',
+      url: 'http://192.168.1.50:18920/lan/v1/stream/tok/A.mkv',
+    })
+    expect(resolve).toHaveBeenCalledWith({
+      storageId: 'storage-1',
+      remoteId: 'Movies/A.mkv',
+      remotePath: 'Movies/A.mkv',
+      fileName: 'A.mkv',
+      sizeBytes: 123_456_789,
+    })
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      expect(await provider?.getPlayTarget('Movies/A.mkv')).toEqual({
+        mode: 'redirect',
+        url: 'https://cdn.test/Movies/A.mkv',
+      })
+    } finally {
+      warn.mockRestore()
+    }
+
+    const fetchMock = vi.fn(async (input: string) =>
+      input === 'https://cdn.test/Movies/A.srt'
+        ? new Response('subtitle')
+        : new Response('abcd', { status: 206, headers: { 'Content-Range': 'bytes 0-3/10' } }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const callsBefore = resolve.mock.calls.length
+    expect(await provider?.readSmallFile('Movies/A.srt')).toBe('subtitle')
+    expect(await provider?.readRange?.('Movies/A.mkv', 0, 4)).toEqual(new Uint8Array([97, 98, 99, 100]))
+    expect(resolve).toHaveBeenCalledTimes(callsBefore)
+  })
+
   it('proxies playback and small files for a storage without links', async () => {
     const { deps } = await fakeDeps()
     const request = (key: string) => ({ url: `https://drive.test/${key}`, headers: { Authorization: 'Bearer drive' } })

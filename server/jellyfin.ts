@@ -1,3 +1,4 @@
+import { extractClientNetwork } from '@server/kernel/client-network'
 import { storedFilePlayback } from '@server/modules/library'
 import { createJellyfinApp } from '@tftt/airfin-core'
 import { createDeps, createJellyfinDeps, storageCredentialsSecret } from './composition'
@@ -9,7 +10,11 @@ const PLAYBACK_INFO_PATH = /^\/jellyfin\/items\/[^/]+\/playbackinfo$/i
 
 export const jellyfinApp = createJellyfinApp({
   basePath: JELLYFIN_BASE_PATH,
-  resolveDeps: (c) => createJellyfinDeps(c.env as Env),
+  resolveDeps: async (c) => {
+    const env = c.env as Env
+    const clientNet = await extractClientNetwork(c.req.raw, env.LAN_IP_SECRET)
+    return createJellyfinDeps(env, clientNet)
+  },
 })
 
 export function isJellyfinPath(pathname: string): boolean {

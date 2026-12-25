@@ -116,6 +116,8 @@ export interface SiteSettingValues {
   cookie_cloud_config: CookieCloudConfig
   cookie_cloud_sessions: CookieCloudSessions
   pause_limit_minutes: number
+  lan_direct_play_enabled: boolean
+  lan_direct_play_ipv4: boolean
   metadata_busy_until: number
   item_sweep_after: { itemId: string; createdAt: number }
   fulfilment_rules: FulfilmentRules
@@ -175,6 +177,8 @@ export const siteSettingSchemas: { [K in SiteSettingKey]: z.ZodType<SiteSettingV
       .transform((record) => record as Partial<Record<CookieCloudDriveKind, CookieCloudDriveSession>>),
   }),
   pause_limit_minutes: z.number().int().min(1).max(MAX_PAUSE_LIMIT_MINUTES),
+  lan_direct_play_enabled: z.boolean(),
+  lan_direct_play_ipv4: z.boolean(),
   metadata_busy_until: z.number().int(),
   item_sweep_after: z.object({ itemId: z.string().min(1), createdAt: z.number().int() }),
   fulfilment_rules: storedFulfilmentRulesSchema,

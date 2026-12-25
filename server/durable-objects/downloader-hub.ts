@@ -1,5 +1,14 @@
 import { type AppDeps, createDeps, resolveRuntimeEnv, storageCredentialsSecret } from '@server/composition'
 import type { Env, RawEnv } from '@server/env'
+import {
+  type ClientNetwork,
+  extractClientNetwork,
+  isSameHomeNetwork,
+  type NodeNetworkSnapshot,
+  normalizePublicIp,
+  validateLanStreamUrl,
+  verifyIpAttestation,
+} from '@server/kernel/client-network'
 import type {
   AgentTaskAssignment,
   DownloaderHubStatus,
@@ -53,12 +62,23 @@ function changesNothing(record: DownloadRecord, patch: Partial<DownloadRecord>):
 interface AgentSocketAttachment {
   downloaderId: string
   nodeId: string | null
+  nodeKey?: string | null
   connectedAt: string
   lastSeenAt: string
   agentVersion: string | null
   agentCommit: string | null
   protocolVersion?: number | null
+  capabilities?: string[] | null
+  connectedNet?: ClientNetwork | null
 }
+
+interface CachedLanNetwork extends NodeNetworkSnapshot {
+  expiresAt: number
+}
+
+const LAN_CAPABILITY = 'lan_serve'
+const LAN_RPC_TIMEOUT_MS = 800
+const LAN_NETWORK_CACHE_TTL_MS = 5 * 60_000
 
 type AgentInboundMessage = Extract<NodeToInstanceFrame, { type: string }>
 type TaskEvent =
@@ -85,6 +105,7 @@ export class DownloaderHub {
   private readonly waiters = new Map<string, Set<PieceWaiter>>()
   private readonly nodes = new Map<string, string | null>()
   private readonly taskEvents = new Map<string, Promise<void>>()
+  private readonly lanNetworks = new Map<string, CachedLanNetwork>()
   private readonly calls = new PendingNodeCalls<WebSocket>({
     set: (run, ms) => setTimeout(run, ms),
     clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
@@ -133,16 +154,21 @@ export class DownloaderHub {
       const [client, server] = Object.values(pair)
       const now = new Date().toISOString()
       const nodeId = request.headers.get('X-Node-Id')?.trim() || null
+      const nodeKey = request.headers.get('X-Node-Key')?.trim() || null
+      const connectedNet = await extractClientNetwork(request, this.env.LAN_IP_SECRET)
       const attachment: AgentSocketAttachment = {
         downloaderId,
         nodeId,
+        nodeKey,
         connectedAt: now,
         lastSeenAt: now,
         agentVersion: null,
         agentCommit: null,
         protocolVersion: null,
+        capabilities: null,
+        connectedNet,
       }
-      const nodeKey = request.headers.get('X-Node-Key')?.trim()
+      this.lanNetworks.delete(nodeId ?? downloaderId)
       this.ctx.acceptWebSocket(server, [
         AGENT_TAG,
         ...(nodeKey ? [nodeKeyTag(nodeKey)] : []),
@@ -210,6 +236,19 @@ export class DownloaderHub {
         timeoutMs?: number
       }
       return Response.json(await this.callNode(downloadId, calls, timeoutMs ?? NODE_RPC_TIMEOUT_MS))
+    }
+
+    if (request.method === 'POST' && url.pathname === '/lan/resolve') {
+      const input = (await request.json()) as {
+        clientNet: ClientNetwork
+        allowIpv4: boolean
+        storageId: string
+        remoteId: string
+        remotePath: string
+        fileName: string
+        sizeBytes: number
+      }
+      return Response.json({ url: await this.resolveLanPlayback(input) })
     }
 
     if (request.method === 'POST' && url.pathname === '/torrent/look-up') {
@@ -283,6 +322,7 @@ export class DownloaderHub {
       attachment.agentVersion = parsed.agentVersion ?? attachment.agentVersion
       attachment.agentCommit = parsed.agentCommit ?? attachment.agentCommit
       attachment.protocolVersion = parsed.protocolVersion ?? null
+      attachment.capabilities = parsed.capabilities ?? null
       ws.serializeAttachment(attachment)
       await this.recordPresence(attachment.downloaderId, {
         nodeId: attachment.nodeId,
@@ -374,6 +414,12 @@ export class DownloaderHub {
     if (!attachment) return
     const open = (tag: string) =>
       this.ctx.getWebSockets(tag).filter((socket) => socket !== ws && socket.readyState === WebSocket.OPEN)
+    const cacheKey = attachment.nodeId ?? attachment.downloaderId
+    const hasSameKeyOpen = open(AGENT_TAG).some((socket) => {
+      const other = socket.deserializeAttachment() as AgentSocketAttachment | null
+      return other !== null && (other.nodeId ?? other.downloaderId) === cacheKey
+    })
+    if (!hasSameKeyOpen) this.lanNetworks.delete(cacheKey)
     if (attachment.nodeId && open(nodeTag(attachment.nodeId)).length > 0) return
     await this.recordPresence(attachment.downloaderId, {
       nodeId: attachment.nodeId,
@@ -436,6 +482,10 @@ export class DownloaderHub {
       return typeof version === 'number' && version >= RPC_PROTOCOL_VERSION
     })
     if (!ws) return { answered: false, reason: 'unsupported' }
+    return this.callSocket(ws, calls, timeoutMs)
+  }
+
+  private async callSocket(ws: WebSocket, calls: NodeRpcCall[], timeoutMs: number): Promise<NodeRpcAnswer> {
     const id = crypto.randomUUID()
     const answer = this.calls.open(id, ws, timeoutMs)
     const request: RpcRequest = {
@@ -453,6 +503,91 @@ export class DownloaderHub {
     if (typeof outcome === 'string') return { answered: false, reason: outcome }
     if ('error' in outcome || !Array.isArray(outcome.result)) return { answered: false, reason: 'unsupported' }
     return { answered: true, results: outcome.result }
+  }
+
+  private async resolveLanPlayback(input: {
+    clientNet: ClientNetwork
+    allowIpv4: boolean
+    storageId: string
+    remoteId: string
+    remotePath: string
+    fileName: string
+    sizeBytes: number
+  }): Promise<string | null> {
+    if (input.clientNet?.country !== 'CN') return null
+    const now = Date.now()
+    const nowSec = Math.floor(now / 1000)
+    const candidates = this.openAgentSockets().filter((ws) => {
+      const att = ws.deserializeAttachment() as AgentSocketAttachment | null
+      return (
+        att !== null &&
+        typeof att.protocolVersion === 'number' &&
+        att.protocolVersion >= RPC_PROTOCOL_VERSION &&
+        Array.isArray(att.capabilities) &&
+        att.capabilities.includes(LAN_CAPABILITY)
+      )
+    })
+    for (const ws of candidates) {
+      const att = ws.deserializeAttachment() as AgentSocketAttachment | null
+      if (!att) continue
+      const cacheKey = att.nodeId ?? att.downloaderId
+      const cached = this.lanNetworks.get(cacheKey)
+      if (cached && cached.expiresAt > now && !isSameHomeNetwork(input.clientNet, cached, { allowIpv4: input.allowIpv4 })) {
+        continue
+      }
+      const answer = await this.callSocket(
+        ws,
+        [
+          {
+            method: 'airtrove.lanResolve',
+            params: [
+              {
+                storageId: input.storageId,
+                remoteId: input.remoteId,
+                remotePath: input.remotePath,
+                fileName: input.fileName,
+                sizeBytes: input.sizeBytes,
+              },
+            ],
+          },
+        ],
+        LAN_RPC_TIMEOUT_MS,
+      )
+      if (!answer.answered) continue
+      const raw = answer.results[0]
+      if (!Array.isArray(raw)) continue
+      const entry = raw[0]
+      if (!entry || typeof entry !== 'object') continue
+      const record = entry as { url?: unknown; ipv4Attest?: unknown; ipv6Attest?: unknown }
+      const expectedSub = att.nodeKey ? `${att.downloaderId}:${att.nodeKey}` : ''
+      let ipv4: ClientNetwork | null = null
+      let ipv6: ClientNetwork | null = null
+      if (expectedSub && this.env.LAN_IP_SECRET) {
+        ;[ipv4, ipv6] = await Promise.all([
+          verifyIpAttestation(record.ipv4Attest, expectedSub, this.env.LAN_IP_SECRET, nowSec),
+          verifyIpAttestation(record.ipv6Attest, expectedSub, this.env.LAN_IP_SECRET, nowSec),
+        ])
+      }
+      const hasAttested = Boolean(ipv4 || ipv6)
+      if (!hasAttested && att.connectedNet) {
+        const parsed = normalizePublicIp(att.connectedNet.ip)
+        if (parsed?.family === 'ipv4') ipv4 = att.connectedNet
+        else if (parsed?.family === 'ipv6') ipv6 = att.connectedNet
+      }
+      const snapshot: CachedLanNetwork = {
+        ipv4,
+        ipv6,
+        expiresAt: Math.min(
+          now + LAN_NETWORK_CACHE_TTL_MS,
+          attestExpiryMs(ipv4 ? record.ipv4Attest : null, ipv6 ? record.ipv6Attest : null, now + LAN_NETWORK_CACHE_TTL_MS),
+        ),
+      }
+      if (hasAttested && snapshot.expiresAt > now) this.lanNetworks.set(cacheKey, snapshot)
+      if (!isSameHomeNetwork(input.clientNet, snapshot, { allowIpv4: input.allowIpv4 })) continue
+      const validUrl = validateLanStreamUrl(record.url)
+      if (validUrl) return validUrl
+    }
+    return null
   }
 
   private readStatus(): DownloaderHubStatus {
@@ -714,4 +849,16 @@ function streamLayout(event: TaskMetadata): StreamLayout | null {
     totalLength: totalBytes as number,
     files: streamFiles,
   }
+}
+
+function attestExpiryMs(ipv4Attest: unknown, ipv6Attest: unknown, fallbackMs: number): number {
+  let earliest = fallbackMs
+  for (const raw of [ipv4Attest, ipv6Attest]) {
+    if (!raw || typeof raw !== 'object') continue
+    const ts = (raw as { ts?: unknown }).ts
+    if (typeof ts === 'number' && Number.isFinite(ts)) {
+      earliest = Math.min(earliest, (ts + 600) * 1000)
+    }
+  }
+  return earliest
 }

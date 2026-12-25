@@ -24,6 +24,8 @@ const patchSchema = z
       .optional(),
     stremioLiveStreamLimit: z.number().int().min(1).max(MAX_STREMIO_LIVE_STREAM_LIMIT).optional(),
     pauseLimitMinutes: z.number().int().min(1).max(MAX_PAUSE_LIMIT_MINUTES).optional(),
+    lanDirectPlayEnabled: z.boolean().optional(),
+    lanDirectPlayIpv4: z.boolean().optional(),
   })
   .strict()
 
@@ -66,5 +68,7 @@ function view(c: Context<PlatformEnv>, origin: string | undefined, settings: Run
     trakt: { clientId: settings.trakt?.clientId ?? null, configured: Boolean(settings.trakt) },
     stremioLiveStreamLimit: settings.stremioLiveStreamLimit,
     pauseLimitMinutes: settings.pauseLimitMinutes,
+    lanDirectPlayEnabled: settings.lanDirectPlayEnabled,
+    lanDirectPlayIpv4: settings.lanDirectPlayIpv4,
   }
 }

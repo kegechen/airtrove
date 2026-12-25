@@ -366,6 +366,7 @@ function SiteSettings({ settings }: { settings: InstanceSettings }) {
       </SettingsGroup>
       <SettingsGroup id="site-downloads-heading" title={t('siteDownloadsTitle')}>
         <StreamingRow settings={settings} />
+        <LanDirectPlayRow settings={settings} />
         <DownloaderOrderRow />
         <PauseLimitRow settings={settings} />
       </SettingsGroup>
@@ -808,6 +809,53 @@ function StremioLimitRow({ settings }: { settings: InstanceSettings }) {
         />
       }
     />
+  )
+}
+
+function LanDirectPlayRow({ settings }: { settings: InstanceSettings }) {
+  const { t } = useTranslation()
+  const save = useSaveSetting()
+  const enabled = settings.lanDirectPlayEnabled ?? true
+  const allowIpv4 = settings.lanDirectPlayIpv4 ?? true
+  return (
+    <>
+      <SettingRow
+        title={t('lanDirectPlayTitle')}
+        status={<DotLabel tone={enabled ? 'ok' : 'off'}>{enabled ? t('lanDirectPlayOn') : t('lanDirectPlayOff')}</DotLabel>}
+        description={t('lanDirectPlayHint')}
+        action={
+          <button
+            type="button"
+            className={adminButtonClass}
+            disabled={save.isPending}
+            onClick={() => save.mutate({ lanDirectPlayEnabled: !enabled })}
+          >
+            {enabled ? t('lanDirectPlayDisable') : t('lanDirectPlayEnable')}
+          </button>
+        }
+      />
+      {enabled ? (
+        <SettingRow
+          title={t('lanDirectPlayIpv4Title')}
+          status={
+            <DotLabel tone={allowIpv4 ? 'ok' : 'off'}>
+              {allowIpv4 ? t('lanDirectPlayOn') : t('lanDirectPlayOff')}
+            </DotLabel>
+          }
+          description={t('lanDirectPlayIpv4Hint')}
+          action={
+            <button
+              type="button"
+              className={adminButtonClass}
+              disabled={save.isPending}
+              onClick={() => save.mutate({ lanDirectPlayIpv4: !allowIpv4 })}
+            >
+              {allowIpv4 ? t('lanDirectPlayDisable') : t('lanDirectPlayEnable')}
+            </button>
+          }
+        />
+      ) : null}
+    </>
   )
 }
 

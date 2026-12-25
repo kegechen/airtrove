@@ -132,6 +132,7 @@ export interface LibraryCatalog {
   fileSubtitle(object: StoredObject): Promise<void>
   removeFile(fileId: string): Promise<LibraryFileRecord | null>
   getFile(fileId: string): Promise<LibraryFileRecord | null>
+  getFileByStorageRemote?(storageId: string, remoteId: string): Promise<LibraryFileRecord | null>
   filesSharingObject(storageIds: readonly string[], key: string): Promise<LibraryFileRecord[]>
   filedPaths(storageId: string, paths: readonly string[]): Promise<Set<string>>
   filesOf(storageId: string): Promise<LibraryFileRecord[]>
@@ -167,6 +168,18 @@ export interface CatalogItemView {
   year: string | null
   imageUrl: string | null
   creators: string[]
+}
+
+export interface LanPlaybackTargetInput {
+  storageId: string
+  remoteId: string
+  remotePath: string
+  fileName: string
+  sizeBytes: number
+}
+
+export interface LanPlaybackResolver {
+  resolve(input: LanPlaybackTargetInput): Promise<string | null>
 }
 
 export interface MediaFileRecord {

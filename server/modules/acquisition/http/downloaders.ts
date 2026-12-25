@@ -124,6 +124,10 @@ export function registerPublicDownloaderSessionRoutes(routes: Hono<AcquisitionEn
     headers.delete('X-Node-Id')
     headers.set('X-Node-Key', session.keyThumbprint)
     headers.set('X-Node-Id', session.nodeId)
+    if (!headers.has('CF-IPCountry')) {
+      const cfCountry = (c.req.raw as Request & { cf?: { country?: unknown } }).cf?.country
+      if (typeof cfCountry === 'string' && cfCountry.trim()) headers.set('CF-IPCountry', cfCountry.trim())
+    }
     return stub.fetch(new Request('https://downloader-hub.internal/session', { method: 'GET', headers }))
   })
 }

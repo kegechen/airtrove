@@ -1,3 +1,4 @@
+import type { ClientNetwork } from '@server/kernel/client-network'
 import { ResourceUnavailableError } from '@server/kernel/errors'
 import { APP_COMMIT, APP_VERSION, formatBuildVersion } from '@shared/version'
 import { type JellyfinDeps, MemoryCache, TmdbClient } from '@tftt/airfin-core'
@@ -6,6 +7,7 @@ import { createDb } from './db/client'
 import type { Env, RawEnv } from './env'
 import {
   createBookAcquisitionKind,
+  createLanPlaybackResolver,
   createMusicAcquisitionKind,
   createVideoAcquisitionKind,
   type DownloadReconciliationMessage,
@@ -346,15 +348,16 @@ export function storageCredentialsSecret(env: Env): string {
   return secret
 }
 
-export async function createJellyfinDeps(env: Env): Promise<JellyfinDeps> {
+export async function createJellyfinDeps(env: Env, clientNet?: ClientNetwork | null): Promise<JellyfinDeps> {
   const deps = createDeps(env)
   const db = createDb(env)
   const cache = new MemoryCache()
   const metadata = createMetadataTransport(metadataWiring(readConfig(env), () => readInstanceIdentity(deps)))
+  const lanResolver = createLanPlaybackResolver(deps, env, clientNet)
   return {
     db,
     auth: createJellyfinAuth(deps),
-    storage: createJellyfinStorageRegistry(deps, () => storageCredentialsSecret(env)),
+    storage: createJellyfinStorageRegistry(deps, () => storageCredentialsSecret(env), lanResolver),
     cache,
     tmdb: await jellyfinTmdbClient(deps, cache, metadata.fetch),
     server: { id: await jellyfinServerId(env), name: 'Airtrove', language: 'zh-CN' },

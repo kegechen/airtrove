@@ -17,6 +17,8 @@ export type SiteOriginSource = 'environment' | 'setting' | 'request'
 
 export const DEFAULT_STREMIO_LIVE_STREAM_LIMIT = 2
 export const DEFAULT_PAUSE_LIMIT_MINUTES = 30
+export const DEFAULT_LAN_DIRECT_PLAY_ENABLED = true
+export const DEFAULT_LAN_DIRECT_PLAY_IPV4 = true
 
 const PLAIN_RUNTIME_KEYS = [
   'site_origin',
@@ -25,6 +27,8 @@ const PLAIN_RUNTIME_KEYS = [
   'downloader_order',
   'storage_routing',
   'pause_limit_minutes',
+  'lan_direct_play_enabled',
+  'lan_direct_play_ipv4',
 ] as const satisfies readonly SiteSettingKey[]
 
 type PlainRuntimeValues = Partial<Pick<SiteSettingValues, (typeof PLAIN_RUNTIME_KEYS)[number]>>
@@ -119,6 +123,8 @@ function toSettings(stored: PlainRuntimeValues, trakt: TraktApp | null): Runtime
     downloaderOrder: stored.downloader_order ?? [],
     storageRouting: stored.storage_routing ?? {},
     pauseLimitMinutes: stored.pause_limit_minutes ?? DEFAULT_PAUSE_LIMIT_MINUTES,
+    lanDirectPlayEnabled: stored.lan_direct_play_enabled ?? DEFAULT_LAN_DIRECT_PLAY_ENABLED,
+    lanDirectPlayIpv4: stored.lan_direct_play_ipv4 ?? DEFAULT_LAN_DIRECT_PLAY_IPV4,
   }
 }
 
@@ -153,6 +159,8 @@ export interface InstanceSettingsChange {
   trakt?: { clientId: string; clientSecret?: string } | null
   stremioLiveStreamLimit?: number
   pauseLimitMinutes?: number
+  lanDirectPlayEnabled?: boolean
+  lanDirectPlayIpv4?: boolean
 }
 
 type SettingWrite = { [K in SiteSettingKey]: [key: K, value: SiteSettingValues[K]] }[SiteSettingKey]
@@ -218,6 +226,12 @@ export async function updateInstanceSettings(
       )
     }
     writes.push(['pause_limit_minutes', minutes])
+  }
+  if (change.lanDirectPlayEnabled !== undefined) {
+    writes.push(['lan_direct_play_enabled', change.lanDirectPlayEnabled])
+  }
+  if (change.lanDirectPlayIpv4 !== undefined) {
+    writes.push(['lan_direct_play_ipv4', change.lanDirectPlayIpv4])
   }
 
   for (const [key, value] of writes) await deps.siteSettings.set(key, value, now)

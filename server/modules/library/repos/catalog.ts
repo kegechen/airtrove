@@ -89,6 +89,23 @@ export function createLibraryCatalog(db: Db, storage?: StorageRegistry): Library
     return row ? toFileRecord(row.file, row.itemType) : null
   }
 
+  const getFileByStorageRemote = async (storageId: string, remoteId: string): Promise<LibraryFileRecord | null> => {
+    const [row] = await db
+      .select({ file: jfMediaFiles, itemType: jfMediaItems.type })
+      .from(jfMediaFiles)
+      .innerJoin(jfMediaItems, eq(jfMediaItems.id, jfMediaFiles.itemId))
+      .where(
+        and(
+          eq(jfMediaFiles.storageId, storageId),
+          eq(jfMediaFiles.remoteId, remoteId),
+          isNull(jfMediaFiles.deletedAt),
+          liveItem,
+        ),
+      )
+      .limit(1)
+    return row ? toFileRecord(row.file, row.itemType) : null
+  }
+
   const isHeld = async (item: Pick<MediaItemRow, 'id'>): Promise<boolean> => {
     const [file] = await db
       .select({ id: jfMediaFiles.id })
@@ -180,6 +197,7 @@ export function createLibraryCatalog(db: Db, storage?: StorageRegistry): Library
     },
 
     getFile,
+    getFileByStorageRemote,
 
     async filesSharingObject(storageIds, key) {
       if (storageIds.length === 0) return []

@@ -13,6 +13,7 @@ export type RawEnv = Omit<Cloudflare.Env, OptionalVars> & {
   APP_VERSION?: string
   EMAIL?: SendEmail
   STREAM_BUFFER?: R2Bucket
+  LAN_IP_SECRET?: string
 }
 
 export interface RuntimeSettings {
@@ -22,6 +23,8 @@ export interface RuntimeSettings {
   downloaderOrder: string[]
   storageRouting: StorageRouting
   pauseLimitMinutes: number
+  lanDirectPlayEnabled: boolean
+  lanDirectPlayIpv4: boolean
 }
 
 export type Env = RawEnv & {

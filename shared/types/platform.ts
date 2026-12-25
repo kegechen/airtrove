@@ -5,6 +5,8 @@ export interface InstanceSettings {
   trakt: { clientId: string | null; configured: boolean }
   stremioLiveStreamLimit: number
   pauseLimitMinutes: number
+  lanDirectPlayEnabled?: boolean
+  lanDirectPlayIpv4?: boolean
 }
 
 export interface LatestRelease {
@@ -29,6 +31,8 @@ export interface InstanceSettingsPatch {
   trakt?: { clientId: string; clientSecret?: string } | null
   stremioLiveStreamLimit?: number
   pauseLimitMinutes?: number
+  lanDirectPlayEnabled?: boolean
+  lanDirectPlayIpv4?: boolean
 }
 
 export const HOSTED_ATTACHMENT_STATUSES = ['pending', 'joined', 'failed'] as const

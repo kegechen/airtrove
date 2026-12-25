@@ -6070,6 +6070,14 @@ function schemas() {
           maximum: 1440,
           description: 'Minutes a download may stay paused before it is canceled; 30 by default.',
         },
+        lanDirectPlayEnabled: {
+          type: 'boolean',
+          description: 'Whether native Jellyfin clients on the same home network redirect to an online node over LAN.',
+        },
+        lanDirectPlayIpv4: {
+          type: 'boolean',
+          description: 'Whether IPv4 public IP matching is allowed for LAN direct play alongside IPv6 /64 matching.',
+        },
       },
     },
     InstanceSettingsPatch: {
@@ -6090,6 +6098,14 @@ function schemas() {
           minimum: 1,
           maximum: 1440,
           description: 'Minutes a download may stay paused before it is canceled; 30 by default.',
+        },
+        lanDirectPlayEnabled: {
+          type: 'boolean',
+          description: 'Whether native Jellyfin clients on the same home network redirect to an online node over LAN.',
+        },
+        lanDirectPlayIpv4: {
+          type: 'boolean',
+          description: 'Whether IPv4 public IP matching is allowed for LAN direct play alongside IPv6 /64 matching.',
         },
       },
     },
