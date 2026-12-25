@@ -56,6 +56,7 @@ export const queryKeys = {
     candidates: (fileId: string) => ['storage-scan-files', 'candidates', fileId] as const,
     search: (kind: 'album' | 'book', query: string) => ['storage-scan-files', 'search', kind, query] as const,
   },
+  apiKeys: ['api-keys'] as const,
   appPasswords: ['app-passwords'] as const,
   members: {
     root: ['members'] as const,

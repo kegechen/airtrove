@@ -437,6 +437,7 @@ export function openapiDocument(config: { resourceUrl: string }) {
       ...identityOpenApiPaths().account,
       ...notificationPaths(),
       ...subscriptionPaths(),
+      ...identityOpenApiPaths().apiKeys,
       ...identityOpenApiPaths().appPasswords,
       '/storage-scans': storageScanCollectionPath(),
       '/storage-scans/{scanId}': storageScanItemPath(),
@@ -505,6 +506,12 @@ export function openapiDocument(config: { resourceUrl: string }) {
           in: 'cookie',
           name: '__Secure-app.session_token',
           description: 'Account session established by signing in to Airtrove.',
+        },
+        apiKey: {
+          type: 'http',
+          scheme: 'bearer',
+          bearerFormat: 'atk_...',
+          description: 'Personal API key created by an administrator in Settings for scripts or agents.',
         },
         nodeDpop: {
           type: 'apiKey',
@@ -6372,6 +6379,7 @@ function schemas() {
       required: ['items'],
       properties: { items: { type: 'array', items: { $ref: '#/components/schemas/DownloadFile' } } },
     },
+    ...identityOpenApiSchemas().apiKeys,
     ...identityOpenApiSchemas().appPasswords,
     Subscription: {
       type: 'object',

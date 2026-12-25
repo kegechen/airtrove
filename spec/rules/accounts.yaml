@@ -9,7 +9,7 @@
   level: error
   source: adr:0009
   message: /api authenticates a person by the account session alone; only download-node routes read Authorization.
-  scope: {include: ["server/app.ts", "server/kernel/**/*.ts", "server/modules/*/http/**/*.ts"], exclude: [$tests, "server/modules/acquisition/http/downloaders.ts", "server/modules/acquisition/http/download-uploads.ts"]}
+  scope: {include: ["server/app.ts", "server/kernel/**/*.ts", "server/modules/*/http/**/*.ts"], exclude: [$tests, "server/modules/acquisition/http/downloaders.ts", "server/modules/acquisition/http/download-uploads.ts", "server/modules/identity/http/middleware.ts"]}
   check:
     engine: ast-grep
     rule:
@@ -36,4 +36,4 @@
   scope: {include: ["docs/openapi.json", "server/openapi/**/*.ts"]}
   check:
     engine: command
-    run: "node -e \"const s=Object.keys(require('./docs/openapi.json').components.securitySchemes).sort().join(',');if(s!=='accountSession,nodeDpop,uploadBearer'){console.error('securitySchemes: '+s);process.exit(1)}\""
+    run: "node -e \"const s=Object.keys(require('./docs/openapi.json').components.securitySchemes).sort().join(',');if(s!=='accountSession,apiKey,nodeDpop,uploadBearer'){console.error('securitySchemes: '+s);process.exit(1)}\""

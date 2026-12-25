@@ -19,6 +19,23 @@ export interface CreatedAppPassword extends AppPassword {
 export const APP_PASSWORD_KINDS = ['jellyfin', 'stremio'] as const
 export type AppPasswordKind = (typeof APP_PASSWORD_KINDS)[number]
 
+export const API_KEY_SCOPES = ['read', 'full'] as const
+export type ApiKeyScope = (typeof API_KEY_SCOPES)[number]
+
+export interface ApiKey {
+  id: string
+  name: string
+  prefix: string
+  scope: ApiKeyScope
+  expiresAt: string | null
+  lastUsedAt: string | null
+  createdAt: string
+}
+
+export interface CreatedApiKey extends ApiKey {
+  token: string
+}
+
 export interface MemberInvitation {
   id: string
   memberId: string

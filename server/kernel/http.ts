@@ -14,6 +14,7 @@ export interface RequestVariables {
   principal: Principal
   requestId: string
   trace: TraceContext
+  authMethod?: 'session' | 'api_key'
 }
 
 export type RouteEnv<Deps, Variables extends object = object> = {

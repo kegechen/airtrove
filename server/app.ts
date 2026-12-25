@@ -34,11 +34,13 @@ import {
 import {
   type AuthenticatedUser,
   accountRoutes,
+  apiKeyRoutes,
   appPasswordRoutes,
   authRoutes,
   invitationRoutes,
   memberRemovalRoutes,
   requireAuthMiddleware,
+  requireSessionMiddleware,
 } from './modules/identity'
 import {
   bookLibraryRoutes,
@@ -173,6 +175,13 @@ routes.use('/notification-channels/*', requireAdminMiddleware)
 routes.use('/notification-routes', requireAdminMiddleware)
 routes.use('/notification-routes/*', requireAdminMiddleware)
 routes.use('/indexer-addon-manifest', requireAdminMiddleware)
+routes.use('/api-keys', requireAdminMiddleware, requireSessionMiddleware)
+routes.use('/api-keys/*', requireAdminMiddleware, requireSessionMiddleware)
+routes.use('/app-passwords', requireSessionMiddleware)
+routes.use('/app-passwords/*', requireSessionMiddleware)
+routes.use('/stremio-addon', requireSessionMiddleware)
+routes.use('/stremio-addon/*', requireSessionMiddleware)
+routes.use('/account/notification-channel/webhook-secret', requireSessionMiddleware)
 routes.route('/catalog', catalogRoutes)
 routes.route('/', searchRoutes)
 routes.route('/', chartRoutes)
@@ -223,6 +232,7 @@ routes.route('/', availabilityRoutes)
 routes.route('/', playbackRoutes)
 routes.route('/', playStateRoutes)
 routes.route('/', accountRoutes)
+routes.route('/', apiKeyRoutes)
 routes.route('/', appPasswordRoutes)
 routes.route('/', backgroundTaskRoutes)
 routes.route('/', storageScanRoutes)

@@ -1,12 +1,21 @@
-import type { Accounts, AppPasswordsRepo, Mailer, MembersRepo, UserInvitationsRepo, UserSettings } from './ports'
+import type {
+  Accounts,
+  ApiKeysRepo,
+  AppPasswordsRepo,
+  Mailer,
+  MembersRepo,
+  UserInvitationsRepo,
+  UserSettings,
+} from './ports'
 
 export { hashSecret } from './domain/credentials'
 export { accountRoutes } from './http/account'
+export { apiKeyRoutes } from './http/api-keys'
 export { appPasswordRoutes } from './http/app-passwords'
 export { authRoutes } from './http/auth'
 export { invitationRoutes } from './http/invitations'
 export { memberRemovalRoutes } from './http/members'
-export { requireAuthMiddleware } from './http/middleware'
+export { requireAuthMiddleware, requireSessionMiddleware } from './http/middleware'
 export { identityOpenApiPaths, identityOpenApiSchemas } from './http/openapi'
 export type {
   AppTokenRecord,
@@ -40,6 +49,7 @@ export {
 
 export interface Identity {
   accounts: Accounts
+  apiKeysRepo: ApiKeysRepo
   membersRepo: MembersRepo
   invitationsRepo: UserInvitationsRepo
   appPasswordsRepo: AppPasswordsRepo

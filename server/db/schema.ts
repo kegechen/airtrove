@@ -14,7 +14,7 @@ import {
   SHARE_TRANSFER_STATUSES,
 } from '@shared/types/acquisition'
 import { HEALTH_STATUSES } from '@shared/types/common'
-import { APP_PASSWORD_KINDS } from '@shared/types/identity'
+import { API_KEY_SCOPES, APP_PASSWORD_KINDS } from '@shared/types/identity'
 import {
   BOOK_FORMATS,
   LYRICS_SOURCES,
@@ -907,6 +907,30 @@ export const appPasswordSessions = sqliteTable(
   (table) => [
     uniqueIndex('app_password_sessions_token_live_idx').on(table.tokenHash).where(sql`${table.deletedAt} IS NULL`),
     index('app_password_sessions_password_idx').on(table.appPasswordId),
+  ],
+)
+
+export const apiKeys = sqliteTable(
+  'api_keys',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    prefix: text('prefix').notNull(),
+    secretHash: text('secret_hash').notNull(),
+    scope: text('scope', { enum: API_KEY_SCOPES }).notNull().default('full'),
+    expiresAt: integer('expires_at'),
+    lastUsedAt: integer('last_used_at'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    deletedAt: integer('deleted_at'),
+  },
+  (table) => [
+    uniqueIndex('api_keys_secret_live_idx').on(table.secretHash).where(sql`${table.deletedAt} IS NULL`),
+    index('api_keys_user_created_live_idx').on(table.userId, table.createdAt).where(sql`${table.deletedAt} IS NULL`),
+    check('api_keys_scope_check', oneOf(table.scope, API_KEY_SCOPES)),
   ],
 )
 

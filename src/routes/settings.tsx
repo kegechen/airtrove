@@ -1,6 +1,7 @@
-import type { CreatedAppPassword } from '@shared/types/identity'
+import type { ApiKeyScope, CreatedApiKey, CreatedAppPassword } from '@shared/types/identity'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, Copy, Download, KeyRound, Link2, LoaderCircle, Play, Plus, Tv, UserRound } from 'lucide-react'
+import dayjs from 'dayjs'
+import { Bell, Copy, Download, KeyRound, Link2, LoaderCircle, Play, Plus, Terminal, Tv, UserRound } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -12,9 +13,12 @@ import { AdminBar, fromNow } from '@/features/admin/admin-ui'
 import { ImportSettings } from '@/features/imports/import-settings'
 import { NotificationSettings } from '@/features/notifications/member-notifications'
 import {
+  createApiKey,
   createAppPassword,
+  deleteApiKey,
   deleteAppPassword,
   getStremioAddon,
+  listApiKeys,
   listAppPasswords,
   nextPage,
   pagedItems,
@@ -86,6 +90,7 @@ export function SettingsPage() {
           </SettingsSection>
           <SettingsSection id="me" title={t('accountTitle')}>
             <AccountSettings />
+            <AdminApiKeysSection />
           </SettingsSection>
         </div>
       </main>
@@ -293,6 +298,7 @@ function NewAppPasswordDialog({ onCreated }: { onCreated: () => Promise<unknown>
             className="grid gap-4"
             onSubmit={(event) => {
               event.preventDefault()
+              if (!name.trim() || create.isPending) return
               create.mutate()
             }}
           >
@@ -394,5 +400,225 @@ function DefaultPlayerRow() {
     >
       {t('settingsDefaultPlayerHint', { context: desktopContext() })}
     </Row>
+  )
+}
+
+const API_KEY_EXPIRY_CHOICES: Array<{ value: string; days: number | null }> = [
+  { value: 'never', days: null },
+  { value: '30', days: 30 },
+  { value: '90', days: 90 },
+  { value: '365', days: 365 },
+]
+
+function AdminApiKeysSection() {
+  const { user } = useAuth()
+  if (user.role !== 'admin') return null
+  return (
+    <SettingsCard>
+      <ApiKeys />
+    </SettingsCard>
+  )
+}
+
+function ApiKeys() {
+  const { t, i18n } = useTranslation()
+  const queryClient = useQueryClient()
+  const apiKeys = useInfiniteQuery({
+    queryKey: queryKeys.apiKeys,
+    queryFn: ({ pageParam }) => listApiKeys(pageParam),
+    initialPageParam: 1,
+    getNextPageParam: nextPage,
+    select: pagedItems,
+  })
+  const refresh = () => queryClient.invalidateQueries({ queryKey: queryKeys.apiKeys })
+  const revoke = useMutation({
+    mutationFn: deleteApiKey,
+    onSuccess: async () => {
+      await refresh()
+      toast.success(t('apiKeyRevoked'))
+    },
+    onError: (error) => toast.error(error instanceof Error ? error.message : t('apiKeyRevokeFailed')),
+  })
+
+  return (
+    <>
+      <Row icon={<Terminal />} title={t('settingsApiKeys')} actions={<NewApiKeyDialog onCreated={refresh} />}>
+        {t('settingsApiKeysHint')}
+      </Row>
+      {(apiKeys.data?.items ?? []).map((item) => {
+        const expired = item.expiresAt !== null && Date.parse(item.expiresAt) <= Date.now()
+        const usageLabel = item.lastUsedAt
+          ? t('settingsAppPasswordUsed', { when: fromNow(item.lastUsedAt, i18n.language) })
+          : t('apiKeyNeverUsed')
+        return (
+          <Row
+            key={item.id}
+            title={item.name}
+            actions={
+              <button
+                type="button"
+                className={smallButtonClassName}
+                onClick={() => revoke.mutate(item.id)}
+                disabled={revoke.isPending && revoke.variables === item.id}
+              >
+                {revoke.isPending && revoke.variables === item.id ? (
+                  <LoaderCircle className="animate-spin" aria-hidden="true" />
+                ) : null}
+                {t('revoke')}
+              </button>
+            }
+          >
+            <span className="font-mono text-[12px]">{`${item.prefix}…`}</span>
+            {` · ${t(`apiKeyScope_${item.scope}`)} · `}
+            {item.expiresAt === null ? (
+              t('apiKeyExpiryNever')
+            ) : expired ? (
+              <span className="text-danger">{t('apiKeyExpired')}</span>
+            ) : (
+              t('apiKeyExpiresOn', { date: dayjs(item.expiresAt).format('YYYY-MM-DD') })
+            )}
+            {` · ${usageLabel}`}
+          </Row>
+        )
+      })}
+      {apiKeys.error ? (
+        <Row title={apiKeys.error instanceof Error ? apiKeys.error.message : t('apiKeyCreateFailed')} />
+      ) : null}
+      {!apiKeys.error && apiKeys.data?.items.length === 0 ? <Row title={t('noApiKeys')} /> : null}
+      <LoadMore list={apiKeys} className="mt-3" />
+    </>
+  )
+}
+
+function NewApiKeyDialog({ onCreated }: { onCreated: () => Promise<unknown> }) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState('')
+  const [scope, setScope] = useState<ApiKeyScope>('full')
+  const [expiry, setExpiry] = useState('never')
+  const [created, setCreated] = useState<CreatedApiKey | null>(null)
+  const create = useMutation({
+    mutationFn: () => {
+      const expiresInDays = API_KEY_EXPIRY_CHOICES.find((choice) => choice.value === expiry)?.days ?? null
+      return createApiKey({ name: name.trim(), scope, expiresInDays })
+    },
+    onSuccess: async (result) => {
+      setCreated(result)
+      await onCreated()
+    },
+    onError: (error) => toast.error(error instanceof Error ? error.message : t('apiKeyCreateFailed')),
+  })
+
+  function changeOpen(next: boolean) {
+    setOpen(next)
+    if (!next) {
+      setName('')
+      setScope('full')
+      setExpiry('never')
+      setCreated(null)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={changeOpen}>
+      <DialogTrigger render={<button type="button" className={smallButtonClassName} />}>
+        <Plus aria-hidden="true" />
+        {t('settingsNewApiKey')}
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>
+            {created ? t('apiKeyCreated', { name: created.name }) : t('settingsNewApiKeyTitle')}
+          </DialogTitle>
+          <DialogDescription>{created ? t('apiKeyShownOnce') : t('settingsNewApiKeyHint')}</DialogDescription>
+        </DialogHeader>
+        {created ? (
+          <>
+            <CopyField
+              label={t('settingsApiKeys')}
+              value={created.token}
+              onCopy={() => void copyText(created.token, t('copied'))}
+            />
+            <DialogFooter>
+              <Button type="button" onClick={() => changeOpen(false)}>
+                {t('done')}
+              </Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <form
+            className="grid gap-4"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!name.trim() || create.isPending) return
+              create.mutate()
+            }}
+          >
+            <Input
+              aria-label={t('apiKeyName')}
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder={t('apiKeyNamePlaceholder')}
+              maxLength={100}
+              autoFocus
+            />
+            <fieldset className="grid gap-2">
+              <legend className="font-medium text-[13px] text-ink-2">{t('apiKeyScope')}</legend>
+              <div className="grid grid-cols-2 gap-2">
+                {(['full', 'read'] as const).map((option) => (
+                  <label
+                    key={option}
+                    className={cn(
+                      'flex cursor-pointer items-center justify-center rounded-[10px] border border-line px-3 py-2 font-medium text-[13px] text-ink-2 transition-colors hover:text-ink has-focus-visible:outline-2 has-focus-visible:outline-brand',
+                      scope === option && 'border-brand bg-brand/10 text-ink',
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name="api-key-scope"
+                      value={option}
+                      checked={scope === option}
+                      onChange={() => setScope(option)}
+                      className="sr-only"
+                    />
+                    {t(`apiKeyScope_${option}`)}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <fieldset className="grid gap-2">
+              <legend className="font-medium text-[13px] text-ink-2">{t('apiKeyExpiry')}</legend>
+              <div className="grid grid-cols-4 gap-2">
+                {API_KEY_EXPIRY_CHOICES.map((choice) => (
+                  <label
+                    key={choice.value}
+                    className={cn(
+                      'flex cursor-pointer items-center justify-center rounded-[10px] border border-line px-2 py-2 font-medium text-[13px] text-ink-2 transition-colors hover:text-ink has-focus-visible:outline-2 has-focus-visible:outline-brand',
+                      expiry === choice.value && 'border-brand bg-brand/10 text-ink',
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name="api-key-expiry"
+                      value={choice.value}
+                      checked={expiry === choice.value}
+                      onChange={() => setExpiry(choice.value)}
+                      className="sr-only"
+                    />
+                    {choice.days === null ? t('apiKeyExpiryNever') : t('apiKeyExpiryDays', { days: choice.days })}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <DialogFooter>
+              <Button type="submit" disabled={!name.trim() || create.isPending}>
+                {create.isPending ? <LoaderCircle className="animate-spin" /> : null}
+                {t('generateApiKey')}
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
   )
 }

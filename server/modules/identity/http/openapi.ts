@@ -8,10 +8,15 @@ import {
   sessionSecurity,
   success,
 } from '@server/kernel/openapi'
+import { API_KEY_SCOPES } from '@shared/types/identity'
 
 export function identityOpenApiPaths() {
   return {
     account: { '/account/interface-language': interfaceLanguagePath() },
+    apiKeys: {
+      '/api-keys': apiKeyCollectionPath(),
+      '/api-keys/{apiKeyId}': apiKeyItemPath(),
+    },
     appPasswords: {
       '/app-passwords': appPasswordCollectionPath(),
       '/app-passwords/{appPasswordId}': appPasswordItemPath(),
@@ -20,7 +25,7 @@ export function identityOpenApiPaths() {
 }
 
 export function identityOpenApiSchemas() {
-  return { account: accountSchemas(), appPasswords: appPasswordSchemas() }
+  return { account: accountSchemas(), apiKeys: apiKeySchemas(), appPasswords: appPasswordSchemas() }
 }
 
 function accountSchemas() {
@@ -161,6 +166,117 @@ function appPasswordItemPath() {
       security: sessionSecurity,
       parameters: [...parameters, pathParameter('appPasswordId', { type: 'string', format: 'uuid' })],
       responses: { '204': { description: 'App password revoked', headers: headers() }, ...errors },
+    },
+  }
+}
+
+function apiKeySchemas() {
+  return {
+    ApiKey: {
+      type: 'object',
+      additionalProperties: false,
+      description: 'A personal API key for an administrator; its secret is only returned on creation.',
+      required: ['id', 'name', 'prefix', 'scope', 'expiresAt', 'lastUsedAt', 'createdAt'],
+      properties: {
+        id: { type: 'string', format: 'uuid' },
+        name: { type: 'string', description: 'What the administrator called this key, such as the agent or script.' },
+        prefix: { type: 'string', description: 'Leading characters of the key for identification.' },
+        scope: {
+          type: 'string',
+          enum: [...API_KEY_SCOPES],
+          description: 'read allows GET and HEAD only; full allows read and write operations.',
+        },
+        expiresAt: { ...nullableDateTime, description: 'When the key stops working; null when it never expires.' },
+        lastUsedAt: { ...nullableDateTime, description: 'When a caller last authenticated with it; null if unused.' },
+        createdAt: dateTime,
+      },
+    },
+    CreatedApiKey: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id', 'name', 'prefix', 'scope', 'expiresAt', 'lastUsedAt', 'createdAt', 'token'],
+      properties: {
+        id: { type: 'string', format: 'uuid' },
+        name: { type: 'string' },
+        prefix: { type: 'string' },
+        scope: { type: 'string', enum: [...API_KEY_SCOPES] },
+        expiresAt: nullableDateTime,
+        lastUsedAt: nullableDateTime,
+        createdAt: dateTime,
+        token: {
+          type: 'string',
+          description: 'The bearer token to send in Authorization: Bearer <token>. Shown only this once.',
+        },
+      },
+    },
+    ApiKeyInput: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['name'],
+      properties: {
+        name: { type: 'string', minLength: 1, maxLength: 100 },
+        scope: { type: 'string', enum: [...API_KEY_SCOPES], default: 'full' },
+        expiresInDays: { type: ['integer', 'null'], minimum: 1, maximum: 3650 },
+      },
+    },
+    ApiKeyCollection: {
+      type: 'object',
+      required: ['items', 'pagination'],
+      properties: {
+        items: { type: 'array', items: { $ref: '#/components/schemas/ApiKey' } },
+        pagination: { $ref: '#/components/schemas/Pagination' },
+      },
+    },
+  }
+}
+
+function apiKeyCollectionPath() {
+  const admin = { tags: ['api-keys'], security: sessionSecurity, 'x-local-role': 'admin' }
+  return {
+    get: {
+      ...admin,
+      operationId: 'listApiKeys',
+      summary: 'List your personal API keys (administrators, browser session only)',
+      parameters: [
+        ...parameters,
+        { $ref: '#/components/parameters/Page' },
+        { $ref: '#/components/parameters/PageSizeLarge' },
+      ],
+      responses: { '200': success('#/components/schemas/ApiKeyCollection'), ...errors },
+    },
+    post: {
+      ...admin,
+      operationId: 'createApiKey',
+      summary: 'Create a personal API key; the response is the only time its secret is shown (administrators)',
+      parameters,
+      requestBody: {
+        required: true,
+        content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiKeyInput' } } },
+      },
+      responses: {
+        '201': { ...success('#/components/schemas/CreatedApiKey'), description: 'API key created' },
+        ...errors,
+      },
+    },
+  }
+}
+
+function apiKeyItemPath() {
+  const admin = { tags: ['api-keys'], security: sessionSecurity, 'x-local-role': 'admin' }
+  return {
+    get: {
+      ...admin,
+      operationId: 'getApiKey',
+      summary: 'Read one of your personal API keys, without its secret (administrators, browser session only)',
+      parameters: [...parameters, pathParameter('apiKeyId', { type: 'string', format: 'uuid' })],
+      responses: { '200': success('#/components/schemas/ApiKey'), ...errors },
+    },
+    delete: {
+      ...admin,
+      operationId: 'deleteApiKey',
+      summary: 'Revoke a personal API key immediately (administrators, browser session only)',
+      parameters: [...parameters, pathParameter('apiKeyId', { type: 'string', format: 'uuid' })],
+      responses: { '204': { description: 'API key revoked', headers: headers() }, ...errors },
     },
   }
 }

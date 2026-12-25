@@ -1,6 +1,6 @@
 import type { PageOf, PageWindow } from '@server/kernel/domain/page-window'
 import type { UserSettingKey, UserSettingValues } from '@shared/settings'
-import type { AppPasswordKind } from '@shared/types/identity'
+import type { ApiKeyScope, AppPasswordKind } from '@shared/types/identity'
 
 export interface AuthenticatedUser {
   id: string
@@ -130,6 +130,27 @@ export interface AppPasswordsRepo {
   replaceToken(kind: AppPasswordKind, record: AppTokenRecord): Promise<void>
   rehashToken(id: string, secretHash: string, now: number): Promise<void>
   findTokenUser(kind: AppPasswordKind, secretHash: string): Promise<string | null>
+}
+
+export interface ApiKeyRecord {
+  id: string
+  userId: string
+  name: string
+  prefix: string
+  scope: ApiKeyScope
+  expiresAt: number | null
+  lastUsedAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ApiKeysRepo {
+  create(record: ApiKeyRecord, secretHash: string): Promise<void>
+  listForUser(userId: string, window: PageWindow): Promise<PageOf<ApiKeyRecord>>
+  getForUser(userId: string, id: string): Promise<ApiKeyRecord | null>
+  delete(userId: string, id: string, now: number): Promise<boolean>
+  findBySecret(secretHash: string): Promise<{ apiKey: ApiKeyRecord; user: AuthenticatedUser } | null>
+  touchLastUsed(id: string, now: number): Promise<void>
 }
 
 export interface UserSettingsRepo {

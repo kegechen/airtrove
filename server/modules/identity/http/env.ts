@@ -1,7 +1,8 @@
 import type { RouteEnv } from '@server/kernel/http'
-import type { Events, SiteSettings } from '@server/modules/platform'
+import type { Events, LiveEventsGateway, SiteSettings } from '@server/modules/platform'
 import type {
   Accounts,
+  ApiKeysRepo,
   AppPasswordsRepo,
   AuthenticatedUser,
   Mailer,
@@ -12,6 +13,7 @@ import type {
 
 export interface IdentityRouteDeps {
   accounts: Accounts
+  apiKeysRepo: ApiKeysRepo
   appPasswordsRepo: AppPasswordsRepo
   membersRepo: MembersRepo
   invitationsRepo: UserInvitationsRepo
@@ -19,6 +21,11 @@ export interface IdentityRouteDeps {
   siteSettings: SiteSettings
   mailer: Mailer | undefined
   events: Events
+  liveEvents?: LiveEventsGateway
+  defer?: (work: () => Promise<void>) => void
 }
 
-export type IdentityEnv = RouteEnv<IdentityRouteDeps, { user: AuthenticatedUser; sessionId: string }>
+export type IdentityEnv = RouteEnv<
+  IdentityRouteDeps,
+  { user: AuthenticatedUser; sessionId: string; authMethod: 'session' | 'api_key' }
+>

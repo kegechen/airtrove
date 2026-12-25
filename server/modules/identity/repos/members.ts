@@ -1,5 +1,5 @@
 import type { createDb } from '@server/db/client'
-import { appPasswordSessions, appPasswords, session, user, userInvitations } from '@server/db/schema'
+import { apiKeys, appPasswordSessions, appPasswords, session, user, userInvitations } from '@server/db/schema'
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, max, sql } from 'drizzle-orm'
 import type { MemberDeviceRecord, MemberRecord, MembersRepo, UserInvitationRecord } from '../ports'
 
@@ -94,6 +94,10 @@ export function createMembersRepo(db: Db): MembersRepo {
         .update(appPasswordSessions)
         .set({ revokedAt: now, updatedAt: now })
         .where(and(inArray(appPasswordSessions.appPasswordId, passwords), isNull(appPasswordSessions.revokedAt)))
+      await db
+        .update(apiKeys)
+        .set({ deletedAt: now, updatedAt: now })
+        .where(and(eq(apiKeys.userId, userId), isNull(apiKeys.deletedAt)))
       return true
     },
 

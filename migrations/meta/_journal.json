@@ -414,6 +414,13 @@
       "when": 1798088370548,
       "tag": "20261224045930_drop_instance_secret_setting",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "6",
+      "when": 1798197573934,
+      "tag": "20261225111933_add_api_keys",
+      "breakpoints": true
     }
   ]
 }
