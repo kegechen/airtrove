@@ -15,6 +15,7 @@ import (
 
 	"github.com/bonaysoft/airtrove/downloader/internal/aria2"
 	"github.com/bonaysoft/airtrove/downloader/internal/hashcache"
+	"github.com/bonaysoft/airtrove/downloader/internal/lanserve"
 	"github.com/bonaysoft/airtrove/downloader/internal/node"
 	"github.com/bonaysoft/airtrove/downloader/internal/protocol"
 	"github.com/bonaysoft/airtrove/downloader/internal/runner"
@@ -49,6 +50,7 @@ type Config struct {
 	Logger       *slog.Logger
 
 	MaxConcurrentTasks int
+	Lan                *lanserve.Server
 
 	OnRevoked  func(attachment node.Attachment, status int)
 	OnTaskEnd  func(attachment node.Attachment, end runner.TaskEnd)
@@ -499,6 +501,7 @@ func (m *Manager) start(parent context.Context, target Target) {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	log := m.logger.With("instance", target.InstanceURL, "session", target.Key)
+	lanSub := target.Attachment.DownloaderID + ":" + m.cfg.Key.Thumbprint()
 	runnerCfg := runner.Config{
 		DownloadDir:   filepath.Join(m.cfg.DownloadDir, target.Key),
 		Scope:         target.Key,
@@ -508,6 +511,8 @@ func (m *Manager) start(parent context.Context, target Target) {
 		Stream:        m.cfg.Stream,
 		ClaimsOnly:    target.Source == node.SourceCloud,
 		Gate:          m.gate,
+		Lan:           m.cfg.Lan,
+		LanSub:        lanSub,
 	}
 	s := &session{target: target, identity: identity(target), cancel: cancel, done: make(chan struct{})}
 	s.reports = hashcache.NewReporter(hashcache.Config{
@@ -588,6 +593,17 @@ func (m *Manager) serve(ctx context.Context, s *session, log *slog.Logger) {
 		AgentCommit:  m.cfg.AgentCommit,
 		PingInterval: m.cfg.PingInterval,
 		Logger:       log,
+	}
+	if m.cfg.Lan != nil {
+		m.cfg.Lan.RegisterSub(target.Attachment.DownloaderID + ":" + m.cfg.Key.Thumbprint())
+		clientCfg.Capabilities = []string{
+			protocol.SourceTypeMagnet,
+			protocol.SourceTypeTorrentURL,
+			protocol.SourceTypeHTTP,
+			"multipart_upload",
+			"content_range_upload",
+			lanserve.CapabilityName,
+		}
 	}
 	if m.cfg.Client != nil {
 		m.cfg.Client(&clientCfg)

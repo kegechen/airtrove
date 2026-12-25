@@ -47,6 +47,7 @@ var readMethods = []string{
 	"aria2.getVersion",
 	"aria2.getSessionInfo",
 	"airtrove.getPieceHashes",
+	"airtrove.lanResolve",
 	"system.multicall",
 	"system.listMethods",
 	"system.listNotifications",
@@ -104,9 +105,10 @@ type Source interface {
 }
 
 type Server struct {
-	Source    Source
-	Version   string
-	SessionID string
+	Source     Source
+	Version    string
+	SessionID  string
+	LanResolve func(params []json.RawMessage) (any, *Error)
 }
 
 type Error struct {
@@ -177,6 +179,11 @@ func (s *Server) Call(method string, params []json.RawMessage) (any, *Error) {
 		})
 	case "airtrove.getPieceHashes":
 		return s.pieceHashes(params)
+	case "airtrove.lanResolve":
+		if s.LanResolve == nil {
+			return nil, &Error{Code: 1, Message: "LAN direct play is not enabled on this node"}
+		}
+		return s.LanResolve(params)
 	case "aria2.getOption":
 		return s.withDownload(params, func(d Download) any { return map[string]string{"dir": d.Dir} })
 	case "aria2.getGlobalOption":

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/bonaysoft/airtrove/downloader/internal/aria2"
 	"github.com/bonaysoft/airtrove/downloader/internal/engine"
+	"github.com/bonaysoft/airtrove/downloader/internal/lanserve"
 	"github.com/bonaysoft/airtrove/downloader/internal/mediatags"
 	"github.com/bonaysoft/airtrove/downloader/internal/protocol"
 	"github.com/bonaysoft/airtrove/downloader/internal/uploader"
@@ -52,6 +54,8 @@ type Config struct {
 	OnReleased   func(downloadID, reason string)
 	ClaimTimeout time.Duration
 	Gate         *Gate
+	Lan          *lanserve.Server
+	LanSub       string
 }
 
 const (
@@ -210,6 +214,18 @@ func New(cfg Config, eng DownloadEngine, up DirectUploader) *Runner {
 		lastProgress:  make(map[string]aria2.Progress),
 	}
 	r.rpc = &aria2.Server{Source: r, Version: cfg.Version, SessionID: aria2.GID(cfg.Scope)}
+	if cfg.Lan != nil {
+		r.rpc.LanResolve = func(params []json.RawMessage) (any, *aria2.Error) {
+			if len(params) < 1 {
+				return nil, &aria2.Error{Code: 1, Message: "missing resolve request"}
+			}
+			var req lanserve.ResolveRequest
+			if err := json.Unmarshal(params[0], &req); err != nil {
+				return nil, &aria2.Error{Code: 1, Message: fmt.Sprintf("invalid resolve request: %v", err)}
+			}
+			return cfg.Lan.Resolve(cfg.LanSub, req), nil
+		}
+	}
 	return r
 }
 
@@ -844,6 +860,17 @@ func (r *Runner) archive(ctx context.Context, assign protocol.TaskAssign, upload
 		}
 		doneBytes += entry.Upload.TotalBytes
 		usage.finishStorageFile(entry.Upload.TotalBytes - held)
+		if r.cfg.Lan != nil {
+			objectKey := res.ObjectKey
+			if objectKey == "" {
+				objectKey = entry.Upload.ObjectKey
+			}
+			fileName := entry.Upload.FileName
+			if fileName == "" {
+				fileName = filepath.Base(path)
+			}
+			r.cfg.Lan.KeepArchived(path, entry.Upload.StorageID, objectKey, fileName, entry.Upload.TotalBytes)
+		}
 		r.logger.Info("archived file",
 			"downloadId", assign.DownloadID,
 			"uploadId", res.UploadID,

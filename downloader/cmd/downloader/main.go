@@ -24,6 +24,7 @@ import (
 
 	"github.com/bonaysoft/airtrove/downloader/internal/cloud"
 	"github.com/bonaysoft/airtrove/downloader/internal/engine"
+	"github.com/bonaysoft/airtrove/downloader/internal/lanserve"
 	"github.com/bonaysoft/airtrove/downloader/internal/node"
 	"github.com/bonaysoft/airtrove/downloader/internal/sessions"
 	"github.com/bonaysoft/airtrove/downloader/internal/updater"
@@ -82,19 +83,6 @@ func main() {
 	}
 }
 
-func ensureWebseedRequestChunkSize() {
-	if _, ok := os.LookupEnv(engine.WebseedRequestChunkSizeEnv); ok {
-		return
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return
-	}
-	if err := syscall.Exec(exe, os.Args, engine.TorrentProcessEnv(os.Environ())); err != nil {
-		fmt.Fprintln(os.Stderr, "cannot apply the webseed request size:", err)
-	}
-}
-
 func newRootCmd() *cobra.Command {
 	v := newViper()
 
@@ -145,6 +133,13 @@ func newRootCmd() *cobra.Command {
 	f.Bool("auto-update", true, "update the binary automatically from the release channel [AUTO_UPDATE]")
 	f.String("update-channel", "", "release channel: stable, edge, or nightly (default: inferred from the version) [UPDATE_CHANNEL]")
 	f.Duration("update-check-interval", defaultUpdateCheckInterval, "how often to check for an update [UPDATE_CHECK_INTERVAL]")
+	f.Bool("lan-serve", false, "enable built-in LAN HTTP direct play server [LAN_SERVE]")
+	f.String("lan-listen", lanserve.DefaultListenAddr, "LAN direct play HTTP listen address [LAN_LISTEN]")
+	f.String("lan-url", "", "override advertised LAN base URL, e.g. http://192.168.1.50:18920 [LAN_URL]")
+	f.String("lan-ip-attest-url", "", "signed public exit IP attestation endpoint URL [LAN_IP_ATTEST_URL]")
+	f.String("lan-cache-dir", "", "local directory for retained downloaded files (default: <download-dir>/lan-cache) [LAN_CACHE_DIR]")
+	f.Int64("lan-cache-max-gb", 200, "maximum retained LAN cache size in GiB (0: unlimited) [LAN_CACHE_MAX_GB]")
+	f.String("lan-watch-dirs", "", "comma-separated read-only local media directories to serve on LAN [LAN_WATCH_DIRS]")
 
 	_ = v.BindPFlags(pf)
 	_ = v.BindPFlags(f)
@@ -266,6 +261,14 @@ type nodeConfig struct {
 	UpdateChannel       string
 	UpdateCheckInterval time.Duration
 
+	LanServe       bool
+	LanListen      string
+	LanURL         string
+	LanIPAttestURL string
+	LanCacheDir    string
+	LanCacheMaxGB  int64
+	LanWatchDirs   []string
+
 	tuneSessions func(*sessions.Config)
 	tuneCloud    func(*cloud.Config)
 	tuneTorrent  func(*torrent.ClientConfig)
@@ -328,9 +331,27 @@ func loadNodeConfig(cmd *cobra.Command, v *viper.Viper) (nodeConfig, error) {
 		return nodeConfig{}, fmt.Errorf("UPDATE_CHANNEL %q must be stable, edge, or nightly", updateChannel)
 	}
 
+	lanCacheMaxGB, err := readNonNegativeInt64(cmd, v, "lan-cache-max-gb", "LAN_CACHE_MAX_GB", 200)
+	if err != nil {
+		return nodeConfig{}, err
+	}
+	var lanWatchDirs []string
+	if rawDirs := strings.TrimSpace(v.GetString("lan-watch-dirs")); rawDirs != "" {
+		for _, part := range strings.Split(rawDirs, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				lanWatchDirs = append(lanWatchDirs, trimmed)
+			}
+		}
+	}
+	downloadDir := valueOr(v.GetString("download-dir"), defaultDownloadDir)
+	lanCacheDir := strings.TrimSpace(v.GetString("lan-cache-dir"))
+	if lanCacheDir == "" {
+		lanCacheDir = filepath.Join(downloadDir, "lan-cache")
+	}
+
 	cfg := nodeConfig{
 		StateDir:            valueOr(v.GetString("state-dir"), defaultStateDir),
-		DownloadDir:         valueOr(v.GetString("download-dir"), defaultDownloadDir),
+		DownloadDir:         downloadDir,
 		LogLevel:            level,
 		NodeName:            strings.TrimSpace(v.GetString("node-name")),
 		ListenPort:          listenPort,
@@ -344,6 +365,13 @@ func loadNodeConfig(cmd *cobra.Command, v *viper.Viper) (nodeConfig, error) {
 		AutoUpdate:          v.GetBool("auto-update"),
 		UpdateChannel:       updateChannel,
 		UpdateCheckInterval: updateCheckInterval,
+		LanServe:            v.GetBool("lan-serve"),
+		LanListen:           valueOr(v.GetString("lan-listen"), lanserve.DefaultListenAddr),
+		LanURL:              strings.TrimSpace(v.GetString("lan-url")),
+		LanIPAttestURL:      strings.TrimSpace(v.GetString("lan-ip-attest-url")),
+		LanCacheDir:         lanCacheDir,
+		LanCacheMaxGB:       lanCacheMaxGB,
+		LanWatchDirs:        lanWatchDirs,
 	}
 
 	airtroveURL := strings.TrimSpace(v.GetString("airtrove-url"))
@@ -476,7 +504,7 @@ func startUpdater(ctx context.Context, cfg nodeConfig, manager *sessions.Manager
 }
 
 func execSelf(exe string, logger *slog.Logger) {
-	if err := syscall.Exec(exe, os.Args, os.Environ()); err != nil {
+	if err := execReplace(exe, os.Args, os.Environ()); err != nil {
 		logger.Error("cannot restart", "error", err)
 	}
 }
@@ -529,6 +557,26 @@ func serve(ctx context.Context, cfg nodeConfig, logger *slog.Logger) error {
 		}
 	}
 
+	var lanSrv *lanserve.Server
+	if cfg.LanServe {
+		lanSrv, err = lanserve.New(lanserve.Config{
+			ListenAddr:    cfg.LanListen,
+			LanURL:        cfg.LanURL,
+			CacheDir:      cfg.LanCacheDir,
+			CacheMaxBytes: cfg.LanCacheMaxGB * 1024 * 1024 * 1024,
+			WatchDirs:     cfg.LanWatchDirs,
+			IPAttestURL:   cfg.LanIPAttestURL,
+			Logger:        logger,
+		})
+		if err != nil {
+			return fmt.Errorf("start LAN direct play server: %w", err)
+		}
+		if err := lanSrv.Listen(); err != nil {
+			return fmt.Errorf("listen LAN direct play server: %w", err)
+		}
+		defer func() { _ = lanSrv.Close() }()
+	}
+
 	sessionsCfg := sessions.Config{
 		Key:                key,
 		Attachments:        attachments,
@@ -543,6 +591,7 @@ func serve(ctx context.Context, cfg nodeConfig, logger *slog.Logger) error {
 		AgentCommit:        buildCommit(),
 		PingInterval:       cfg.PingInterval,
 		MaxConcurrentTasks: cfg.MaxConcurrentTasks,
+		Lan:                lanSrv,
 		Logger:             logger,
 		OnRevoked: func(attachment node.Attachment, status int) {
 			logger.Warn("attachment revoked", "instance", attachment.InstanceURL, "downloaderId", attachment.DownloaderID, "source", attachment.Source, "status", status)
@@ -568,22 +617,37 @@ func serve(ctx context.Context, cfg nodeConfig, logger *slog.Logger) error {
 
 	startUpdater(ctx, cfg, manager, channel, logger)
 
-	if channel == nil {
+	if channel == nil && lanSrv == nil {
 		return manager.Run(ctx)
 	}
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		_ = channel.Run(ctx, manager)
-	}()
+	if channel != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = channel.Run(ctx, manager)
+		}()
+	}
+	if lanSrv != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := lanSrv.Run(ctx); err != nil {
+				logger.Error("LAN direct play server stopped with error", "error", err)
+			}
+		}()
+	}
 	err = manager.Run(ctx)
 	wg.Wait()
 	return err
 }
 
 func logStartup(logger *slog.Logger, cfg nodeConfig, nodeThumbprint string) {
-	logger.Info("starting downloader (pure outbound mode, no inbound HTTP ports)",
+	mode := "starting downloader (pure outbound mode, no inbound HTTP ports)"
+	if cfg.LanServe {
+		mode = "starting downloader (LAN direct play HTTP server enabled)"
+	}
+	logger.Info(mode,
 		"version", version,
 		"commit", buildCommit(),
 		"node", nodeThumbprint,
@@ -592,6 +656,7 @@ func logStartup(logger *slog.Logger, cfg nodeConfig, nodeThumbprint string) {
 		"seedRatio", cfg.Seed.Ratio,
 		"seedTime", cfg.Seed.Time,
 		"cloud", cfg.Cloud != nil,
+		"lanServe", cfg.LanServe,
 	)
 }
 
@@ -676,6 +741,27 @@ func readNonNegativeInt(cmd *cobra.Command, v *viper.Viper, key, envName string)
 			return 0, nil
 		}
 		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", envName, err)
+		}
+		val = parsed
+	}
+	if val < 0 {
+		return 0, fmt.Errorf("%s must not be negative", envName)
+	}
+	return val, nil
+}
+
+func readNonNegativeInt64(cmd *cobra.Command, v *viper.Viper, key, envName string, fallback int64) (int64, error) {
+	var val int64
+	if cmd.Flags().Changed(key) {
+		val = v.GetInt64(key)
+	} else {
+		raw := strings.TrimSpace(v.GetString(key))
+		if raw == "" {
+			return fallback, nil
+		}
+		parsed, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
 			return 0, fmt.Errorf("%s: %w", envName, err)
 		}
