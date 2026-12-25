@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '@/shared/api'
-import { isMetadataUnavailableError, quotaRefusal, requestFailureMessage } from './request-status'
+import { fulfilmentReason, isMetadataUnavailableError, quotaRefusal, requestFailureMessage } from './request-status'
 
 const t = (key: string, options?: Record<string, unknown>) =>
   key === 'requestQuotaRetryFormat' ? 'MMM D, HH:mm' : `${key}${options ? JSON.stringify(options) : ''}`
@@ -76,5 +76,19 @@ describe('requestFailureMessage', () => {
       isMetadataUnavailableError(new ApiError('not found', 404, { type: 'https://app.test/problems/not-found' })),
     ).toBe(false)
     expect(isMetadataUnavailableError(new Error('upstream-unavailable'))).toBe(false)
+  })
+})
+
+describe('fulfilmentReason', () => {
+  it('distinguishes failed downloads, canceled downloads, and fulfilment messages', () => {
+    expect(fulfilmentReason({ download: { status: 'failed' }, fulfilmentMessage: null } as never, t)).toBe(
+      'fulfilmentDownloadFailed',
+    )
+    expect(fulfilmentReason({ download: { status: 'canceled' }, fulfilmentMessage: null } as never, t)).toBe(
+      'fulfilmentDownloadCanceled',
+    )
+    expect(fulfilmentReason({ download: null, fulfilmentMessage: 'no-release' } as never, t)).toBe(
+      'fulfilment_no-release',
+    )
   })
 })

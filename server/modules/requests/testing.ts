@@ -130,7 +130,9 @@ export function createMemoryRequestRows(items?: MemoryLibraryCatalog['items']): 
           (row) =>
             input.group !== 'attention' ||
             (row.status === 'approved' &&
-              ((!row.download && row.fulfilment !== null) || row.download?.status === 'failed')),
+              ((!row.download && row.fulfilment !== null) ||
+                row.download?.status === 'failed' ||
+                row.download?.status === 'canceled')),
         )
         .sort(newestFirst)
       const start = (input.page - 1) * input.pageSize
@@ -157,7 +159,9 @@ export function createMemoryRequestRows(items?: MemoryLibraryCatalog['items']): 
         attention: matching(
           (row) =>
             row.status === 'approved' &&
-            ((!row.download && row.fulfilment !== null) || row.download?.status === 'failed'),
+            ((!row.download && row.fulfilment !== null) ||
+              row.download?.status === 'failed' ||
+              row.download?.status === 'canceled'),
         ),
       }
     },

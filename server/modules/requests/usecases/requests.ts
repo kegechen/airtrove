@@ -426,7 +426,7 @@ export function requestStage(request: RequestRecord): RequestStage {
   const download = request.download
   if (download && !TERMINAL_DOWNLOAD.has(download.status)) return 'downloading'
   if (request.status === 'completed') return 'completed'
-  if (download?.status === 'failed') return 'failed'
+  if (download?.status === 'failed' || download?.status === 'canceled') return 'failed'
   if (request.fulfilment) return request.fulfilment
   if (download?.status === 'completed' && request.nextSearchAt !== null) return 'filing'
   return 'searching'

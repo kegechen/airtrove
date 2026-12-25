@@ -87,6 +87,11 @@ describe('requests read with their items [spec: requests/one-per-work]', () => {
       pending: 1,
       attention: 0,
     })
+    repo.store.addDownload('r1', { id: 'd-canceled', status: 'canceled' })
+    expect((await repo.counts({})).attention).toBe(1)
+    expect((await repo.list({ page: 1, pageSize: 10, group: 'attention' })).items.map((item) => item.id)).toEqual([
+      'r1',
+    ])
   })
 
   it('leaves out a request for an item the catalog cannot name yet, keeping pages and totals whole [spec: requests/unidentified-item]', async () => {

@@ -121,7 +121,7 @@ export function createRequestRows(db: Db): RequestRows {
         eq(requests.status, 'approved'),
         or(
           and(isNull(downloads.id), isNotNull(requests.fulfilment)),
-          eq(downloads.status, 'failed'),
+          inArray(downloads.status, ['failed', 'canceled']),
           eq(requests.fulfilmentMessage, 'filing-failed'),
         ) as SQL,
       )

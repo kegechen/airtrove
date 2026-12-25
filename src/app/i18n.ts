@@ -967,6 +967,7 @@ const resources = {
       'fulfilment_start-failed': '下载没能开始',
       'fulfilment_filing-failed': '文件已下载，但 AirMeta 尚未提供入库所需的歌曲信息',
       fulfilmentDownloadFailed: '下载失败',
+      fulfilmentDownloadCanceled: '下载已取消',
       indexingTabs: '索引',
       indexingTabIndexers: '索引器',
       indexingTabRules: '规则',
@@ -4073,6 +4074,7 @@ const resources = {
       'fulfilment_filing-failed':
         'The file downloaded, but AirMeta did not provide the information needed to add it to the library',
       fulfilmentDownloadFailed: 'The download failed',
+      fulfilmentDownloadCanceled: 'The download was canceled',
       indexingTabs: 'Indexing',
       indexingTabIndexers: 'Indexers',
       indexingTabRules: 'Rules',

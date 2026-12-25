@@ -95,6 +95,7 @@ export function requestLine(request: RequestSummary, t: Translate, language: str
 
 export function fulfilmentReason(request: RequestSummary, t: Translate): string {
   if (request.download?.status === 'failed') return t('fulfilmentDownloadFailed')
+  if (request.download?.status === 'canceled') return t('fulfilmentDownloadCanceled')
   return t(`fulfilment_${request.fulfilmentMessage ?? 'no-release'}`)
 }
 
