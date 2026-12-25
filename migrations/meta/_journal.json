@@ -421,6 +421,13 @@
       "when": 1798197573934,
       "tag": "20261225111933_add_api_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "6",
+      "when": 1798213623493,
+      "tag": "20261225154703_lan_direct_play_settings",
+      "breakpoints": true
     }
   ]
 }

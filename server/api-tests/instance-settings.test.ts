@@ -158,11 +158,19 @@ describe('Admin › Instance', () => {
     expect((await order())[0]).toBe(own)
     const saved = await api('/api/instance-settings', {
       method: 'PATCH',
-      body: JSON.stringify({ pauseLimitMinutes: 60 }),
+      body: JSON.stringify({ pauseLimitMinutes: 60, lanDirectPlayEnabled: false, lanDirectPlayIpv4: false }),
     })
     expect(saved.status).toBe(200)
-    expect(await saved.json()).toMatchObject({ pauseLimitMinutes: 60 })
-    expect((await read()).pauseLimitMinutes).toBe(60)
+    expect(await saved.json()).toMatchObject({
+      pauseLimitMinutes: 60,
+      lanDirectPlayEnabled: false,
+      lanDirectPlayIpv4: false,
+    })
+    expect(await (await api('/api/instance-settings')).json()).toMatchObject({
+      pauseLimitMinutes: 60,
+      lanDirectPlayEnabled: false,
+      lanDirectPlayIpv4: false,
+    })
 
     expect((await setOrder([own, own])).status).toBe(422)
     const tooLong = await api('/api/instance-settings', {
