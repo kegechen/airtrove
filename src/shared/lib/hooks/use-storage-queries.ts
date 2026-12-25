@@ -130,16 +130,22 @@ export function useScanMatchSearch(kind: 'album' | 'book', query: string | null)
   })
 }
 
-function useResolveScanFile<TInput, TResult>(mutationFn: (input: TInput) => Promise<TResult>) {
+export function useInvalidateScanMatchQueries() {
   const queryClient = useQueryClient()
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.scanFiles.root }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.storageUsage }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.library.root }),
+    ])
+}
+
+function useResolveScanFile<TInput, TResult>(mutationFn: (input: TInput) => Promise<TResult>) {
+  const invalidate = useInvalidateScanMatchQueries()
   return useMutation({
     mutationFn,
     onSuccess: () => {
-      void Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.scanFiles.root }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.storageUsage }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.library.root }),
-      ])
+      void invalidate()
     },
   })
 }

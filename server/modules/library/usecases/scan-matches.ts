@@ -1,8 +1,9 @@
 import { ResourceConflictError, ResourceNotFoundError } from '@server/kernel/errors'
 import { type PageQuery, pageWindow } from '@server/kernel/http'
 import { displayPath, libraryRoot } from '@server/modules/storage'
+import { inferBatchEpisodeMatch, isVideoScanCollection, type TvScanFileMatch } from '@shared/batch-episode-match'
 import type { StorageScanFileCandidate, StorageScanFileMatch } from '@shared/types/library'
-import { folderOf, stemOf } from '../domain/scan-path'
+import { folderOf } from '../domain/scan-path'
 import type { StorageScanFileRecord } from '../ports'
 import { fileStoredObject, type StorageScanDeps } from './files'
 import type { ScanMemo } from './kinds/kind'
@@ -13,17 +14,6 @@ export interface MatchScanFileOptions {
 }
 
 export type MatchedScanFileRecord = StorageScanFileRecord & { matchedCount?: number }
-
-type TvScanFileMatch = Extract<StorageScanFileMatch, { kind: 'tv' }>
-
-const SXX_EXX = /(?:^|[^a-z0-9])s(\d{1,3})\s*[._-]?\s*e(\d{1,4})(?:v\d+)?(?=$|[^0-9])/iu
-const ZH_SEASON = /第\s*0*(\d{1,2})\s*季/u
-const ZH_EPISODE = /第\s*0*(\d{1,4})\s*[集话話回期]/u
-const EXPLICIT_EPISODE =
-  /(?:^|[\s._\-[【(（])(?:(?:ep|episode)\s*[._-]?\s*|e)0*(\d{1,4})(?:v\d+)?(?=$|[\s._\-\]】)）])/giu
-const BRACKETED_EPISODE =
-  /(?:\[\s*0*(\d{1,4})(?:v\d+)?\s*\]|【\s*0*(\d{1,4})(?:v\d+)?\s*】|\s-\s0*(\d{1,4})(?:v\d+)?(?=\s*(?:[[【(（]|$)))/gu
-const COMMON_RESOLUTION_NUMBERS = new Set([480, 576, 720, 1080, 1440, 2160, 4320])
 
 export async function listUnidentifiedFiles(
   deps: StorageScanDeps,
@@ -78,11 +68,7 @@ export async function matchScanFile(
         : false
       if (resolved) matchedCount += 1
     }
-  } else if (
-    (file.collectionType === 'tvshows' || file.collectionType === 'movies') &&
-    match.kind === 'tv' &&
-    options?.matchFolder
-  ) {
+  } else if (isVideoScanCollection(file.collectionType) && match.kind === 'tv' && options?.matchFolder) {
     matchedCount += await matchTvFolderSiblings(deps, file, match, memo, now)
   }
   return { ...file, status: 'matched', match, updatedAt: now, ...(matchedCount > 1 ? { matchedCount } : {}) }
@@ -125,75 +111,6 @@ async function matchTvFolderSiblings(
     }
   }
   return matchedSiblings
-}
-
-function inferBatchEpisodeMatch(
-  sibling: StorageScanFileRecord,
-  anchorFile: StorageScanFileRecord,
-  anchorMatch: TvScanFileMatch,
-): TvScanFileMatch | null {
-  const fallback = parseFallbackSeasonEpisode(sibling.name)
-  const episodeNumber = isValidEpisode(sibling.guess.episodeNumber)
-    ? sibling.guess.episodeNumber
-    : (fallback?.episodeNumber ?? null)
-  if (!isValidEpisode(episodeNumber)) return null
-
-  const detectedSeason = isValidSeason(sibling.guess.seasonNumber)
-    ? sibling.guess.seasonNumber
-    : (fallback?.seasonNumber ?? null)
-  const anchorDetectedSeason = isValidSeason(anchorFile.guess.seasonNumber)
-    ? anchorFile.guess.seasonNumber
-    : (parseFallbackSeasonEpisode(anchorFile.name)?.seasonNumber ?? null)
-  const seasonNumber =
-    detectedSeason !== null && detectedSeason !== anchorDetectedSeason ? detectedSeason : anchorMatch.seasonNumber
-
-  return { kind: 'tv', tmdbId: anchorMatch.tmdbId, seasonNumber, episodeNumber }
-}
-
-function parseFallbackSeasonEpisode(name: string): { seasonNumber: number | null; episodeNumber: number } | null {
-  const stem = stemOf(name)
-  const sxxExx = stem.match(SXX_EXX)
-  if (sxxExx) {
-    const seasonNumber = Number(sxxExx[1])
-    const episodeNumber = Number(sxxExx[2])
-    if (isValidSeason(seasonNumber) && isValidEpisode(episodeNumber)) return { seasonNumber, episodeNumber }
-  }
-
-  const zhSeasonMatch = stem.match(ZH_SEASON)
-  const parsedZhSeason = zhSeasonMatch ? Number(zhSeasonMatch[1]) : null
-  const seasonNumber = isValidSeason(parsedZhSeason) ? parsedZhSeason : null
-
-  const zhEpisode = stem.match(ZH_EPISODE)
-  if (zhEpisode) {
-    const episodeNumber = Number(zhEpisode[1])
-    if (isValidEpisode(episodeNumber)) return { seasonNumber, episodeNumber }
-  }
-
-  for (const hit of stem.matchAll(EXPLICIT_EPISODE)) {
-    const episodeNumber = Number(hit[1])
-    if (isPlausibleFallbackEpisode(episodeNumber)) return { seasonNumber, episodeNumber }
-  }
-
-  for (const hit of stem.matchAll(BRACKETED_EPISODE)) {
-    const episodeNumber = Number(hit[1] ?? hit[2] ?? hit[3])
-    if (isPlausibleFallbackEpisode(episodeNumber)) return { seasonNumber, episodeNumber }
-  }
-  return null
-}
-
-function isPlausibleFallbackEpisode(value: number): boolean {
-  if (!isValidEpisode(value)) return false
-  if (value >= 1900 && value <= 2099) return false
-  if (COMMON_RESOLUTION_NUMBERS.has(value)) return false
-  return true
-}
-
-function isValidSeason(value: number | null): value is number {
-  return value !== null && Number.isInteger(value) && value >= 0
-}
-
-function isValidEpisode(value: number | null): value is number {
-  return value !== null && Number.isInteger(value) && value >= 1
 }
 
 async function bookShelf(deps: StorageScanDeps, file: StorageScanFileRecord) {

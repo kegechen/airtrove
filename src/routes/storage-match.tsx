@@ -1,3 +1,9 @@
+import {
+  isVideoScanCollection,
+  normalizedFolder,
+  planTvFolderMatches,
+  type TvScanFileMatch,
+} from '@shared/batch-episode-match'
 import type {
   StorageScanCandidateReason,
   StorageScanFile,
@@ -7,7 +13,7 @@ import type {
 import type { BookSearchItem, MediaSearchItem, MusicAlbumSearchItem } from '@shared/types/metadata'
 import type { StorageScanFileMedia, StorageSummary } from '@shared/types/storage'
 import { LoaderCircle } from 'lucide-react'
-import { type FormEvent, useEffect, useMemo, useState } from 'react'
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
@@ -22,8 +28,10 @@ import {
   spokenDay,
 } from '@/features/admin/admin-ui'
 import { Segments } from '@/features/title/films-chrome'
+import { matchScanFile } from '@/shared/api/storage-scans'
 import { useMediaSearch } from '@/shared/lib/hooks/use-media-queries'
 import {
+  useInvalidateScanMatchQueries,
   useMatchScanFile,
   useScanFileCandidates,
   useScanMatchSearch,
@@ -43,28 +51,66 @@ interface Choice {
   reason: string | null
 }
 
+const MAX_BATCH_PREFETCH_PAGES = 10
+
+interface ActiveBatch {
+  anchor: StorageScanFile
+  total: number | null
+  completed: number
+  matchedIds: ReadonlySet<string>
+}
+
 export function StorageMatchWorkspace({ storages }: { storages: StorageSummary[] }) {
   const { t, i18n } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const storageId = searchParams.get('storage') ?? undefined
   const files = useUnidentifiedFiles(storageId)
+  const invalidateScanQueries = useInvalidateScanMatchQueries()
   const items = files.data?.pages.flatMap((page) => page.items) ?? []
   const total = files.data?.pages[0]?.pagination.totalItems ?? 0
+  const [activeBatch, setActiveBatch] = useState<ActiveBatch | null>(null)
+  const workspaceMountedRef = useRef(true)
+
+  useEffect(() => {
+    workspaceMountedRef.current = true
+    return () => {
+      workspaceMountedRef.current = false
+    }
+  }, [])
+
+  const batchRunning = activeBatch !== null
+  const batchMatchedIds = activeBatch?.matchedIds ?? EMPTY_MATCHED_IDS
   const fileId = searchParams.get('file')
-  const selected = items.find((file) => file.id === fileId) ?? items[0] ?? null
+  const selected = activeBatch?.anchor ?? items.find((file) => file.id === fileId) ?? items[0] ?? null
   const storageName = storageId ? (storages.find((storage) => storage.id === storageId)?.name ?? null) : null
   const latest = items.reduce((value, file) => (file.scannedAt > value ? file.scannedAt : value), '')
+  const visibleTotal = Math.max(0, total - batchMatchedIds.size)
 
-  const selectedFolder = selected ? folderOf(selected.path) : '/'
+  const selectedFolder = selected ? normalizedFolder(selected.path) : ''
   const sameFolderCount =
-    selected && selectedFolder !== '/'
+    selected && selectedFolder
       ? items.filter(
           (item) =>
+            !batchMatchedIds.has(item.id) &&
             item.storageId === selected.storageId &&
-            (item.collectionType === 'tvshows' || item.collectionType === 'movies') &&
-            folderOf(item.path) === selectedFolder,
+            isVideoScanCollection(item.collectionType) &&
+            normalizedFolder(item.path) === selectedFolder,
         ).length
       : 0
+
+  async function collectAllItems(): Promise<{ items: StorageScanFile[]; hasMore: boolean }> {
+    let loadedPages = files.data?.pages ?? []
+    let hasMore = Boolean(files.hasNextPage)
+    let fetched = 0
+    while (hasMore && fetched < MAX_BATCH_PREFETCH_PAGES) {
+      const next = await files.fetchNextPage()
+      fetched += 1
+      if (next.data) loadedPages = next.data.pages
+      hasMore = Boolean(next.hasNextPage)
+      if (next.isError) break
+    }
+    return { items: loadedPages.flatMap((page) => page.items), hasMore }
+  }
 
   function selectFile(id: string | null) {
     setSearchParams(
@@ -78,25 +124,86 @@ export function StorageMatchWorkspace({ storages }: { storages: StorageSummary[]
     )
   }
 
-  function selectAfter(file: StorageScanFile, matchedFolder = false) {
+  function nextOutsideFolder(sourceItems: readonly StorageScanFile[], file: StorageScanFile): StorageScanFile | null {
+    const index = sourceItems.findIndex((item) => item.id === file.id)
+    const folder = normalizedFolder(file.path)
+    const outsideFolder = (item: StorageScanFile) =>
+      item.id !== file.id &&
+      !(
+        item.storageId === file.storageId &&
+        isVideoScanCollection(item.collectionType) &&
+        normalizedFolder(item.path) === folder
+      )
+    const after = index >= 0 ? sourceItems.slice(index + 1).find(outsideFolder) : undefined
+    const before = index > 0 ? [...sourceItems.slice(0, index)].reverse().find(outsideFolder) : undefined
+    return after ?? before ?? null
+  }
+
+  function selectAfter(file: StorageScanFile) {
     const index = items.findIndex((item) => item.id === file.id)
-    if (matchedFolder) {
-      const folder = folderOf(file.path)
-      const outsideFolder = (item: StorageScanFile) =>
-        item.id !== file.id &&
-        !(
-          item.storageId === file.storageId &&
-          (item.collectionType === 'tvshows' || item.collectionType === 'movies') &&
-          folderOf(item.path) === folder
-        )
-      const after = index >= 0 ? items.slice(index + 1).find(outsideFolder) : undefined
-      const before = index > 0 ? [...items.slice(0, index)].reverse().find(outsideFolder) : undefined
-      const next = after ?? before ?? null
-      if (next) selectFile(next.id)
-      return
-    }
     const next = items[index + 1] ?? items[index - 1] ?? null
     selectFile(next?.id ?? null)
+  }
+
+  async function runFolderBatch(anchor: StorageScanFile, anchorMatch: TvScanFileMatch, title: string) {
+    if (batchRunning) return
+    setActiveBatch({ anchor, total: null, completed: 0, matchedIds: new Set() })
+    let matchedTotal = 0
+    let failedCount = 0
+    let firstError: Error | null = null
+    try {
+      const collected = files.hasNextPage ? await collectAllItems() : { items, hasMore: false }
+      if (!workspaceMountedRef.current) return
+      const planned = planTvFolderMatches(anchor, collected.items, anchorMatch)
+      const queue = collected.hasMore && planned.length > 1 ? [...planned.slice(1), planned[0]!] : planned
+      setActiveBatch((current) => (current ? { ...current, total: queue.length, completed: 0 } : null))
+
+      for (let index = 0; index < queue.length; index += 1) {
+        if (!workspaceMountedRef.current) break
+        const entry = queue[index]!
+        const isAnchorCatchAll = collected.hasMore && entry.file.id === anchor.id
+        const payload = isAnchorCatchAll ? { ...entry.match, matchFolder: true } : entry.match
+        let matchedThis = false
+        try {
+          const result = await matchScanFile(entry.file.id, payload)
+          matchedTotal += result.matchedCount ?? 1
+          matchedThis = true
+        } catch (error) {
+          failedCount += 1
+          firstError ??= error instanceof Error ? error : new Error(t('matchFailed'))
+        }
+        if (workspaceMountedRef.current) {
+          setActiveBatch((current) => {
+            if (!current) return null
+            const matchedIds = matchedThis ? new Set([...current.matchedIds, entry.file.id]) : current.matchedIds
+            return { ...current, completed: index + 1, matchedIds }
+          })
+        }
+      }
+
+      if (!workspaceMountedRef.current) return
+      if (matchedTotal > 0) {
+        if (failedCount > 0) {
+          toast.success(t('matchDoneFolderPartial', { title, matched: matchedTotal, failed: failedCount }))
+        } else if (matchedTotal > 1) {
+          toast.success(t('matchDoneFolder', { title, count: matchedTotal }))
+        } else {
+          toast.success(t('matchDone', { title }))
+        }
+        const nextTarget = nextOutsideFolder(collected.items, anchor)
+        if (nextTarget) selectFile(nextTarget.id)
+        await invalidateScanQueries()
+        if (!nextTarget && workspaceMountedRef.current) selectFile(null)
+      } else {
+        toast.error(firstError?.message || t('matchFailed'))
+      }
+    } catch (error) {
+      if (workspaceMountedRef.current) {
+        toast.error(error instanceof Error && error.message ? error.message : t('matchFailed'))
+      }
+    } finally {
+      if (workspaceMountedRef.current) setActiveBatch(null)
+    }
   }
 
   return (
@@ -109,11 +216,11 @@ export function StorageMatchWorkspace({ storages }: { storages: StorageSummary[]
             {t('storages')}
           </Link>
           {files.isSuccess ? (
-            <span className="text-[14px] text-ink-2">
+            <span className="text-[14px] text-ink-2 tabular-nums">
               {[
                 storageName ?? t('matchAllStorages'),
                 latest ? t('matchScanDay', { day: spokenDay(latest, t, i18n.language) }) : null,
-                t('matchFileCount', { count: total }),
+                t('matchFileCount', { count: visibleTotal }),
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -140,26 +247,38 @@ export function StorageMatchWorkspace({ storages }: { storages: StorageSummary[]
               aria-label={t('matchFiles')}
               className="max-h-[320px] overflow-y-auto border-line border-b lg:max-h-[720px] lg:border-r lg:border-b-0"
             >
-              {items.map((file) => (
-                <li key={file.id}>
-                  <button
-                    type="button"
-                    aria-current={file.id === selected.id ? 'true' : undefined}
-                    onClick={() => selectFile(file.id)}
-                    className={cn(
-                      'block w-full border-line border-b px-[18px] py-3.5 text-left hover:bg-glass',
-                      file.id === selected.id && 'bg-glass-hover hover:bg-glass-hover',
-                    )}
-                  >
-                    <code className="block truncate font-medium font-mono text-[13px] text-ink">{file.name}</code>
-                    <small className="mt-[5px] flex gap-2 text-[12px] text-ink-3">
-                      <span className="shrink-0 tabular-nums">{formatSize(file.sizeBytes)}</span>
-                      <span className="truncate">{folderOf(file.path)}</span>
-                      {file.guessed ? <span className="shrink-0 text-ready">{t('matchHasGuess')}</span> : null}
-                    </small>
-                  </button>
-                </li>
-              ))}
+              {items.map((file) => {
+                const matchedInBatch = batchMatchedIds.has(file.id)
+                return (
+                  <li key={file.id}>
+                    <button
+                      type="button"
+                      disabled={batchRunning}
+                      aria-current={file.id === selected.id ? 'true' : undefined}
+                      onClick={() => selectFile(file.id)}
+                      className={cn(
+                        'block w-full border-line border-b px-[18px] py-3.5 text-left transition-opacity hover:bg-glass disabled:cursor-default',
+                        file.id === selected.id && 'bg-glass-hover hover:bg-glass-hover',
+                        matchedInBatch && 'opacity-40',
+                      )}
+                    >
+                      <code
+                        className={cn(
+                          'block truncate font-medium font-mono text-[13px] text-ink',
+                          matchedInBatch && 'line-through',
+                        )}
+                      >
+                        {file.name}
+                      </code>
+                      <small className="mt-[5px] flex gap-2 text-[12px] text-ink-3">
+                        <span className="shrink-0 tabular-nums">{formatSize(file.sizeBytes)}</span>
+                        <span className="truncate">{folderOf(file.path)}</span>
+                        {file.guessed ? <span className="shrink-0 text-ready">{t('matchHasGuess')}</span> : null}
+                      </small>
+                    </button>
+                  </li>
+                )
+              })}
               {files.hasNextPage ? (
                 <li className="p-3">
                   <LoadMore list={files} className="mt-6 mb-10" />
@@ -169,9 +288,12 @@ export function StorageMatchWorkspace({ storages }: { storages: StorageSummary[]
             <MatchPanel
               key={selected.id}
               file={selected}
+              items={items}
               sameFolderCount={sameFolderCount}
               hasMore={files.hasNextPage}
-              onResolved={(matchedFolder) => selectAfter(selected, matchedFolder)}
+              activeBatch={activeBatch}
+              onRunFolderBatch={(anchorMatch, title) => void runFolderBatch(selected, anchorMatch, title)}
+              onResolved={() => selectAfter(selected)}
             />
           </div>
         ) : null}
@@ -180,34 +302,56 @@ export function StorageMatchWorkspace({ storages }: { storages: StorageSummary[]
   )
 }
 
+const EMPTY_MATCHED_IDS: ReadonlySet<string> = new Set()
+
 function MatchPanel({
   file,
+  items,
   sameFolderCount,
   hasMore,
+  activeBatch,
+  onRunFolderBatch,
   onResolved,
 }: {
   file: StorageScanFile
+  items: StorageScanFile[]
   sameFolderCount: number
   hasMore: boolean
-  onResolved: (matchedFolder?: boolean) => void
+  activeBatch: ActiveBatch | null
+  onRunFolderBatch: (anchorMatch: TvScanFileMatch, title: string) => void
+  onResolved: () => void
 }) {
-  if (file.collectionType === 'music')
-    return <CatalogMatchPanel kind="album" file={file} onResolved={() => onResolved(false)} />
-  if (file.collectionType === 'books')
-    return <CatalogMatchPanel kind="book" file={file} onResolved={() => onResolved(false)} />
-  return <VideoMatchPanel file={file} sameFolderCount={sameFolderCount} hasMore={hasMore} onResolved={onResolved} />
+  if (file.collectionType === 'music') return <CatalogMatchPanel kind="album" file={file} onResolved={onResolved} />
+  if (file.collectionType === 'books') return <CatalogMatchPanel kind="book" file={file} onResolved={onResolved} />
+  return (
+    <VideoMatchPanel
+      file={file}
+      items={items}
+      sameFolderCount={sameFolderCount}
+      hasMore={hasMore}
+      activeBatch={activeBatch}
+      onRunFolderBatch={onRunFolderBatch}
+      onResolved={onResolved}
+    />
+  )
 }
 
 function VideoMatchPanel({
   file,
+  items,
   sameFolderCount,
   hasMore,
+  activeBatch,
+  onRunFolderBatch,
   onResolved,
 }: {
   file: StorageScanFile
+  items: StorageScanFile[]
   sameFolderCount: number
   hasMore: boolean
-  onResolved: (matchedFolder?: boolean) => void
+  activeBatch: ActiveBatch | null
+  onRunFolderBatch: (anchorMatch: TvScanFileMatch, title: string) => void
+  onResolved: () => void
 }) {
   const { t, i18n } = useTranslation()
   const candidates = useScanFileCandidates(file.id)
@@ -222,7 +366,7 @@ function VideoMatchPanel({
   const [chosen, setChosen] = useState<MediaSearchItem | null>(null)
   const [season, setSeason] = useState(String(file.guess.seasonNumber ?? 1))
   const [episode, setEpisode] = useState(String(file.guess.episodeNumber ?? 1))
-  const [pendingAction, setPendingAction] = useState<'skip' | 'match' | 'match-folder' | null>(null)
+  const [pendingAction, setPendingAction] = useState<'skip' | 'match' | null>(null)
   const search = useMediaSearch(searched ?? '', getTmdbLanguage(i18n.language), { enabled: searched !== null })
   const match = useMatchScanFile()
   const skip = useSkipScanFile()
@@ -258,9 +402,36 @@ function VideoMatchPanel({
           ? { kind: 'tv', tmdbId: chosen.id, seasonNumber, episodeNumber }
           : null
       : null
-  const canMatchFolder = kind === 'tv' && folderOf(file.path) !== '/' && (sameFolderCount > 1 || hasMore)
-  const folderCountLabel = sameFolderCount > 1 ? (hasMore ? `${sameFolderCount}+` : String(sameFolderCount)) : null
-  const busy = match.isPending || skip.isPending || match.isSuccess || skip.isSuccess
+  const plannedFolderCount = useMemo(() => {
+    if (kind !== 'tv' || !episodeValid) return null
+    const previewMatch: TvScanFileMatch = {
+      kind: 'tv',
+      tmdbId: chosen?.id ?? 1,
+      seasonNumber,
+      episodeNumber,
+    }
+    return planTvFolderMatches(file, items, previewMatch).length
+  }, [kind, episodeValid, chosen?.id, seasonNumber, episodeNumber, file, items])
+
+  const batchActive = activeBatch?.anchor.id === file.id
+  const displayFolderCount = plannedFolderCount ?? sameFolderCount
+  const canMatchFolder =
+    batchActive || (kind === 'tv' && normalizedFolder(file.path) !== '' && (displayFolderCount > 1 || hasMore))
+  const folderRemaining =
+    batchActive && activeBatch.total !== null ? Math.max(0, activeBatch.total - activeBatch.completed) : null
+  const folderPercent =
+    batchActive && activeBatch.total !== null && activeBatch.total > 0
+      ? Math.min(100, Math.round((activeBatch.completed / activeBatch.total) * 100))
+      : 0
+  const folderCountLabel =
+    folderRemaining !== null
+      ? String(folderRemaining)
+      : displayFolderCount > 1
+        ? hasMore
+          ? `${displayFolderCount}+`
+          : String(displayFolderCount)
+        : null
+  const busy = match.isPending || skip.isPending || match.isSuccess || skip.isSuccess || activeBatch !== null
 
   function submitSearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -269,12 +440,16 @@ function VideoMatchPanel({
   }
 
   function resolve(action: 'match' | 'match-folder' | 'skip') {
+    if (action === 'match-folder') {
+      if (target?.kind === 'tv') onRunFolderBatch(target, chosen?.title ?? '')
+      return
+    }
     setPendingAction(action)
     if (action === 'skip') {
       skip.mutate(file.id, {
         onSuccess: () => {
           toast.success(t('matchSkipped'))
-          onResolved(false)
+          onResolved()
         },
         onError: (error: Error) => {
           setPendingAction(null)
@@ -287,18 +462,12 @@ function VideoMatchPanel({
       setPendingAction(null)
       return
     }
-    const payload = action === 'match-folder' && target.kind === 'tv' ? { ...target, matchFolder: true } : target
     match.mutate(
-      { fileId: file.id, match: payload },
+      { fileId: file.id, match: target },
       {
-        onSuccess: (result) => {
-          const matchedCount = result.matchedCount ?? 1
-          toast.success(
-            action === 'match-folder' && matchedCount > 1
-              ? t('matchDoneFolder', { title: chosen?.title ?? '', count: matchedCount })
-              : t('matchDone', { title: chosen?.title ?? '' }),
-          )
-          onResolved(action === 'match-folder')
+        onSuccess: () => {
+          toast.success(t('matchDone', { title: chosen?.title ?? '' }))
+          onResolved()
         },
         onError: (error: Error) => {
           setPendingAction(null)
@@ -424,19 +593,41 @@ function VideoMatchPanel({
         {canMatchFolder ? (
           <button
             type="button"
-            className={sameFolderCount > 1 ? adminButtonLightClass : adminButtonClass}
+            className={cn(
+              batchActive
+                ? 'relative inline-flex h-[34px] shrink-0 items-center gap-[7px] overflow-hidden whitespace-nowrap rounded-[9px] border border-brand/45 bg-ground-raise px-3.5 font-semibold text-[13px] text-ink tabular-nums disabled:pointer-events-none disabled:opacity-100 [&_svg]:size-3.5'
+                : cn(
+                    displayFolderCount > 1 ? adminButtonLightClass : adminButtonClass,
+                    'relative overflow-hidden tabular-nums',
+                  ),
+            )}
             disabled={!target || busy}
+            aria-busy={batchActive || undefined}
             onClick={() => resolve('match-folder')}
           >
-            {match.isPending && pendingAction === 'match-folder' ? (
-              <LoaderCircle className="animate-spin" aria-hidden="true" />
+            {batchActive ? (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-0 bg-brand/25 transition-[width] duration-200 ease-out"
+                  style={{ width: `${folderPercent}%` }}
+                />
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute bottom-0 left-0 h-[2.5px] bg-brand transition-[width] duration-200 ease-out"
+                  style={{ width: `${folderPercent}%` }}
+                />
+              </>
             ) : null}
-            {folderCountLabel ? t('matchSubmitFolderCount', { count: folderCountLabel }) : t('matchSubmitFolder')}
+            <span className="relative z-10 inline-flex items-center gap-[7px]">
+              {batchActive ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}
+              {folderCountLabel ? t('matchSubmitFolderCount', { count: folderCountLabel }) : t('matchSubmitFolder')}
+            </span>
           </button>
         ) : null}
         <button
           type="button"
-          className={canMatchFolder && sameFolderCount > 1 ? adminButtonClass : adminButtonLightClass}
+          className={canMatchFolder && displayFolderCount > 1 ? adminButtonClass : adminButtonLightClass}
           disabled={!target || busy}
           onClick={() => resolve('match')}
         >
