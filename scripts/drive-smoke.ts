@@ -453,7 +453,9 @@ async function downloadStoredFile(
   key: string,
   payload: Buffer,
 ): Promise<string> {
-  const request = await gateway.createDownloadRequest!(config, { objectKey: key })
+  const request = gateway.createDownloadLink
+    ? { url: await gateway.createDownloadLink(config, { objectKey: key, expiresInSeconds: 300 }), headers: {} }
+    : await gateway.createDownloadRequest!(config, { objectKey: key })
   if (payload.length <= MiB) {
     const full = await fetchRange(request, 'bytes=0-')
     if (!full.body.equals(payload)) throw new Error(`download content mismatch (${full.body.length} vs ${payload.length})`)

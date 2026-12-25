@@ -46,7 +46,12 @@ it('[spec: cloud-drives/uploads] registers an upload, content check and share tr
     expect(gateway.completeMultipartUpload).toBeTypeOf('function')
     expect(gateway.listShareFiles).toBeTypeOf('function')
     expect(gateway.transferShare).toBeTypeOf('function')
-    expect(gateway.createDownloadRequest).toBeTypeOf('function')
+    if (kind === 'aliyundrive') {
+      expect(gateway.createDownloadLink).toBeTypeOf('function')
+      expect(gateway.createDownloadRequest).toBeUndefined()
+    } else {
+      expect(gateway.createDownloadRequest).toBeTypeOf('function')
+    }
     expect(Boolean(gateway.rangeProof)).toBe(kind === '115' || kind === 'quark')
     expect(gateway.uploadMode).toBe(
       ['115', 'baidu', 'mobile', 'guangya', 'quark', 'aliyundrive'].includes(kind) ? 'sequential' : undefined,

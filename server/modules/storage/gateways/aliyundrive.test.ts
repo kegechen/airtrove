@@ -314,15 +314,35 @@ describe('Aliyun Drive storage gateway', () => {
     await expect(gateway.listFiles(config, { path: 'Missing', cursor: null })).rejects.toThrow('not a folder')
   })
 
-  it('[spec: storages/aliyundrive-files] opens a stored file through a link Airtrove fetches itself', async () => {
+  it('[spec: storages/aliyundrive-files] opens a stored file through a direct download link', async () => {
     const { drive, config, gateway } = await setup()
     drive.add('resource', 'root', 'Film.mkv', 'file', 3)
-    const request = await gateway.createDownloadRequest?.(config, { objectKey: 'Film.mkv' })
-    expect(request).toMatchObject({ headers: {}, getOnly: true })
-    expect(request?.url).toContain('expires=900')
-    await expect(gateway.createDownloadRequest?.(config, { objectKey: 'Gone.mkv' })).rejects.toThrow(
-      'is not in the Aliyun Drive storage',
+    const link = await gateway.createDownloadLink?.(config, { objectKey: 'Film.mkv', expiresInSeconds: 3600 })
+    expect(link).toContain('expires=3600')
+    expect(await gateway.createDownloadLink?.(config, { objectKey: 'Film.mkv', expiresInSeconds: 10 })).toContain(
+      'expires=60',
     )
+    expect(await gateway.createDownloadLink?.(config, { objectKey: 'Film.mkv', expiresInSeconds: 99_999 })).toContain(
+      'expires=14400',
+    )
+    expect(await gateway.createDownloadLink?.(config, { objectKey: 'Film.mkv', expiresInSeconds: Number.NaN })).toContain(
+      'expires=3600',
+    )
+    expect(gateway.createDownloadRequest).toBeUndefined()
+    await expect(
+      gateway.createDownloadLink?.(config, { objectKey: 'Gone.mkv', expiresInSeconds: 3600 }),
+    ).rejects.toThrow('is not in the Aliyun Drive storage')
+
+    const unsafeGateway = createAliyunDriveStorageGateway((async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init)
+      if (new URL(request.url).pathname === '/adrive/v1.0/openFile/getDownloadUrl') {
+        return Response.json({ url: 'http://download.fake-alipan.test/Film.mkv' })
+      }
+      return (await drive.handle(request)) ?? new Response('Not Found', { status: 404 })
+    }) as typeof fetch)
+    await expect(
+      unsafeGateway.createDownloadLink?.(config, { objectKey: 'Film.mkv', expiresInSeconds: 3600 }),
+    ).rejects.toThrow('unsafe download URL')
   })
 
   it('lists the folders of a drive for the folder picker, by path', async () => {

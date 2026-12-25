@@ -13,7 +13,9 @@ const MIN_PART_BYTES = 100 * 1024
 const INITIAL_PARTS = 10
 const UPLOAD_URL_TTL_MS = 50 * 60 * 1000
 const PROOF_BYTES = 8
-const DOWNLOAD_URL_TTL_SECONDS = 900
+const MIN_DOWNLOAD_URL_TTL_SECONDS = 60
+const DEFAULT_DOWNLOAD_URL_TTL_SECONDS = 3600
+const MAX_DOWNLOAD_URL_TTL_SECONDS = 14_400
 const LIST_LIMIT = 100
 
 const item = z.object({
@@ -394,20 +396,27 @@ export function createAliyunDriveStorageGateway(
       }
     },
 
-    async createDownloadRequest(config, input) {
+    async createDownloadLink(config, input) {
       const drive = api(config)
       const found = await drive.byPath(input.objectKey)
       if (found?.type !== 'file') {
         throw new AliyunDriveStorageError(`/${trimPath(input.objectKey)} is not in the Aliyun Drive storage.`, 404)
       }
+      const expireSec = Number.isFinite(input.expiresInSeconds)
+        ? Math.max(MIN_DOWNLOAD_URL_TTL_SECONDS, Math.min(MAX_DOWNLOAD_URL_TTL_SECONDS, Math.trunc(input.expiresInSeconds)))
+        : DEFAULT_DOWNLOAD_URL_TTL_SECONDS
       const link = z.object({ url: z.string().url() }).parse(
         await drive.call('/adrive/v1.0/openFile/getDownloadUrl', {
           drive_id: await drive.drive(),
           file_id: found.file_id,
-          expire_sec: DOWNLOAD_URL_TTL_SECONDS,
+          expire_sec: expireSec,
         }),
       )
-      return { url: link.url, headers: {}, getOnly: true }
+      const parsed = new URL(link.url)
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+        throw new AliyunDriveStorageError('Aliyun Drive returned an unsafe download URL.')
+      }
+      return parsed.href
     },
 
     async listFiles(config, input) {
