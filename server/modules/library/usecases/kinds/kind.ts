@@ -1,6 +1,6 @@
 import type { ArchivedFile } from '@server/kernel/domain/media-file'
 import type { Identity } from '@server/modules/identity'
-import type { AnimeAiring, AnimeSeries, Metadata } from '@server/modules/metadata'
+import type { AnimeAiring, AnimeSeries, Metadata, SourceTarget } from '@server/modules/metadata'
 import type { Events, Platform } from '@server/modules/platform'
 import type {
   BookFormat,
@@ -8,7 +8,7 @@ import type {
   StorageScanFileCandidate,
   StorageScanFileMatch,
 } from '@shared/types/library'
-import type { BookDetails, MusicAlbumDetails, MusicRecordingDetails } from '@shared/types/metadata'
+import type { BookDetails, MediaSeasonDetails, MusicAlbumDetails, MusicRecordingDetails } from '@shared/types/metadata'
 import type { StorageDirectories, StorageScanFileMedia } from '@shared/types/storage'
 import type { CatalogKey } from '../../domain/item-keys'
 import type {
@@ -44,6 +44,9 @@ export type ScanMemo = Map<string, Promise<StorageScanFileCandidate[]>> & {
   anime?: Map<number, Promise<Map<number, AnimeAiring> | null>>
   animeSeries?: Map<number, Promise<AnimeSeries | null>>
   romajiTitles?: Map<number, Promise<string[]>>
+  seasons?: Map<string, Promise<MediaSeasonDetails | null>>
+  tmdbSource?: Promise<SourceTarget>
+  knownCatalogKeys?: Set<string>
 }
 
 export type FileSource =

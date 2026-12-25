@@ -9,11 +9,17 @@ import {
   setPageLinks,
 } from '@server/kernel/http'
 import { credentialsSecret, displayPath } from '@server/modules/storage'
-import type { StorageScan, StorageScanFile } from '@shared/types/library'
+import type { StorageScan, StorageScanFile, StorageScanFileMatch } from '@shared/types/library'
 import { Hono } from 'hono'
 import { z } from 'zod'
 import type { StorageScanFileRecord } from '../ports'
-import { listUnidentifiedFiles, matchScanFile, scanFileCandidates, skipScanFile } from '../usecases/scan-matches'
+import {
+  listUnidentifiedFiles,
+  type MatchedScanFileRecord,
+  matchScanFile,
+  scanFileCandidates,
+  skipScanFile,
+} from '../usecases/scan-matches'
 import {
   cancelStorageScan,
   createStorageScan,
@@ -53,6 +59,7 @@ const matchSchema = z.discriminatedUnion('kind', [
       tmdbId,
       seasonNumber: z.number().int().min(0),
       episodeNumber: z.number().int().positive(),
+      matchFolder: z.boolean().optional(),
     })
     .strict(),
 ])
@@ -111,7 +118,18 @@ function registerStorageScanFileRoutes(routes: Hono<StorageScanEnv>) {
     zValidator('param', fileParamsSchema),
     zValidator('json', matchSchema),
     async (c) => {
-      const file = await matchScanFile(c.get('deps'), c.req.valid('param').fileId, c.req.valid('json'))
+      const input = c.req.valid('json')
+      const matchFolder = input.kind === 'tv' ? input.matchFolder === true : false
+      const match: StorageScanFileMatch =
+        input.kind === 'tv'
+          ? {
+              kind: 'tv',
+              tmdbId: input.tmdbId,
+              seasonNumber: input.seasonNumber,
+              episodeNumber: input.episodeNumber,
+            }
+          : input
+      const file = await matchScanFile(c.get('deps'), c.req.valid('param').fileId, match, undefined, { matchFolder })
       return c.json(fileRepresentation(file))
     },
   )
@@ -128,8 +146,9 @@ function registerStorageScanFileRoutes(routes: Hono<StorageScanEnv>) {
   )
 }
 
-function fileRepresentation(record: StorageScanFileRecord): StorageScanFile {
+function fileRepresentation(record: StorageScanFileRecord | MatchedScanFileRecord): StorageScanFile {
   if (record.reason !== 'no_match' || record.error !== null) throw new Error('Unexpected file in manual matching.')
+  const matchedCount = 'matchedCount' in record ? record.matchedCount : undefined
   return {
     id: record.id,
     scanId: record.scanId,
@@ -145,6 +164,7 @@ function fileRepresentation(record: StorageScanFileRecord): StorageScanFile {
     guessed: record.guessed,
     media: record.media,
     match: record.match,
+    ...(matchedCount && matchedCount > 1 ? { matchedCount } : {}),
     scannedAt: new Date(record.updatedAt).toISOString(),
   }
 }

@@ -55,6 +55,17 @@ export function StorageMatchWorkspace({ storages }: { storages: StorageSummary[]
   const storageName = storageId ? (storages.find((storage) => storage.id === storageId)?.name ?? null) : null
   const latest = items.reduce((value, file) => (file.scannedAt > value ? file.scannedAt : value), '')
 
+  const selectedFolder = selected ? folderOf(selected.path) : '/'
+  const sameFolderCount =
+    selected && selectedFolder !== '/'
+      ? items.filter(
+          (item) =>
+            item.storageId === selected.storageId &&
+            (item.collectionType === 'tvshows' || item.collectionType === 'movies') &&
+            folderOf(item.path) === selectedFolder,
+        ).length
+      : 0
+
   function selectFile(id: string | null) {
     setSearchParams(
       (params) => {
@@ -67,8 +78,23 @@ export function StorageMatchWorkspace({ storages }: { storages: StorageSummary[]
     )
   }
 
-  function selectAfter(file: StorageScanFile) {
+  function selectAfter(file: StorageScanFile, matchedFolder = false) {
     const index = items.findIndex((item) => item.id === file.id)
+    if (matchedFolder) {
+      const folder = folderOf(file.path)
+      const outsideFolder = (item: StorageScanFile) =>
+        item.id !== file.id &&
+        !(
+          item.storageId === file.storageId &&
+          (item.collectionType === 'tvshows' || item.collectionType === 'movies') &&
+          folderOf(item.path) === folder
+        )
+      const after = index >= 0 ? items.slice(index + 1).find(outsideFolder) : undefined
+      const before = index > 0 ? [...items.slice(0, index)].reverse().find(outsideFolder) : undefined
+      const next = after ?? before ?? null
+      if (next) selectFile(next.id)
+      return
+    }
     const next = items[index + 1] ?? items[index - 1] ?? null
     selectFile(next?.id ?? null)
   }
@@ -140,7 +166,13 @@ export function StorageMatchWorkspace({ storages }: { storages: StorageSummary[]
                 </li>
               ) : null}
             </ul>
-            <MatchPanel key={selected.id} file={selected} onResolved={() => selectAfter(selected)} />
+            <MatchPanel
+              key={selected.id}
+              file={selected}
+              sameFolderCount={sameFolderCount}
+              hasMore={files.hasNextPage}
+              onResolved={(matchedFolder) => selectAfter(selected, matchedFolder)}
+            />
           </div>
         ) : null}
       </AdminMain>
@@ -148,13 +180,35 @@ export function StorageMatchWorkspace({ storages }: { storages: StorageSummary[]
   )
 }
 
-function MatchPanel({ file, onResolved }: { file: StorageScanFile; onResolved: () => void }) {
-  if (file.collectionType === 'music') return <CatalogMatchPanel kind="album" file={file} onResolved={onResolved} />
-  if (file.collectionType === 'books') return <CatalogMatchPanel kind="book" file={file} onResolved={onResolved} />
-  return <VideoMatchPanel file={file} onResolved={onResolved} />
+function MatchPanel({
+  file,
+  sameFolderCount,
+  hasMore,
+  onResolved,
+}: {
+  file: StorageScanFile
+  sameFolderCount: number
+  hasMore: boolean
+  onResolved: (matchedFolder?: boolean) => void
+}) {
+  if (file.collectionType === 'music')
+    return <CatalogMatchPanel kind="album" file={file} onResolved={() => onResolved(false)} />
+  if (file.collectionType === 'books')
+    return <CatalogMatchPanel kind="book" file={file} onResolved={() => onResolved(false)} />
+  return <VideoMatchPanel file={file} sameFolderCount={sameFolderCount} hasMore={hasMore} onResolved={onResolved} />
 }
 
-function VideoMatchPanel({ file, onResolved }: { file: StorageScanFile; onResolved: () => void }) {
+function VideoMatchPanel({
+  file,
+  sameFolderCount,
+  hasMore,
+  onResolved,
+}: {
+  file: StorageScanFile
+  sameFolderCount: number
+  hasMore: boolean
+  onResolved: (matchedFolder?: boolean) => void
+}) {
   const { t, i18n } = useTranslation()
   const candidates = useScanFileCandidates(file.id)
   const videoCandidates = useMemo(
@@ -168,6 +222,7 @@ function VideoMatchPanel({ file, onResolved }: { file: StorageScanFile; onResolv
   const [chosen, setChosen] = useState<MediaSearchItem | null>(null)
   const [season, setSeason] = useState(String(file.guess.seasonNumber ?? 1))
   const [episode, setEpisode] = useState(String(file.guess.episodeNumber ?? 1))
+  const [pendingAction, setPendingAction] = useState<'skip' | 'match' | 'match-folder' | null>(null)
   const search = useMediaSearch(searched ?? '', getTmdbLanguage(i18n.language), { enabled: searched !== null })
   const match = useMatchScanFile()
   const skip = useSkipScanFile()
@@ -203,6 +258,8 @@ function VideoMatchPanel({ file, onResolved }: { file: StorageScanFile; onResolv
           ? { kind: 'tv', tmdbId: chosen.id, seasonNumber, episodeNumber }
           : null
       : null
+  const canMatchFolder = kind === 'tv' && folderOf(file.path) !== '/' && (sameFolderCount > 1 || hasMore)
+  const folderCountLabel = sameFolderCount > 1 ? (hasMore ? `${sameFolderCount}+` : String(sameFolderCount)) : null
   const busy = match.isPending || skip.isPending || match.isSuccess || skip.isSuccess
 
   function submitSearch(event: FormEvent<HTMLFormElement>) {
@@ -211,16 +268,44 @@ function VideoMatchPanel({ file, onResolved }: { file: StorageScanFile; onResolv
     setSearched(value ? value : null)
   }
 
-  function resolve(action: 'match' | 'skip') {
-    const done = {
-      onSuccess: () => {
-        toast.success(action === 'match' ? t('matchDone', { title: chosen?.title ?? '' }) : t('matchSkipped'))
-        onResolved()
-      },
-      onError: (error: Error) => toast.error(error.message || t('matchFailed')),
+  function resolve(action: 'match' | 'match-folder' | 'skip') {
+    setPendingAction(action)
+    if (action === 'skip') {
+      skip.mutate(file.id, {
+        onSuccess: () => {
+          toast.success(t('matchSkipped'))
+          onResolved(false)
+        },
+        onError: (error: Error) => {
+          setPendingAction(null)
+          toast.error(error.message || t('matchFailed'))
+        },
+      })
+      return
     }
-    if (action === 'skip') skip.mutate(file.id, done)
-    else if (target) match.mutate({ fileId: file.id, match: target }, done)
+    if (!target) {
+      setPendingAction(null)
+      return
+    }
+    const payload = action === 'match-folder' && target.kind === 'tv' ? { ...target, matchFolder: true } : target
+    match.mutate(
+      { fileId: file.id, match: payload },
+      {
+        onSuccess: (result) => {
+          const matchedCount = result.matchedCount ?? 1
+          toast.success(
+            action === 'match-folder' && matchedCount > 1
+              ? t('matchDoneFolder', { title: chosen?.title ?? '', count: matchedCount })
+              : t('matchDone', { title: chosen?.title ?? '' }),
+          )
+          onResolved(action === 'match-folder')
+        },
+        onError: (error: Error) => {
+          setPendingAction(null)
+          toast.error(error.message || t('matchFailed'))
+        },
+      },
+    )
   }
 
   const facts = [formatSize(file.sizeBytes), ...mediaFacts(file.media, t)]
@@ -330,17 +415,34 @@ function VideoMatchPanel({ file, onResolved }: { file: StorageScanFile; onResolv
       )}
       <div className="mt-auto flex flex-wrap gap-2.5 border-line border-t pt-2">
         <button type="button" className={adminButtonClass} disabled={busy} onClick={() => resolve('skip')}>
-          {skip.isPending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}
+          {skip.isPending && pendingAction === 'skip' ? (
+            <LoaderCircle className="animate-spin" aria-hidden="true" />
+          ) : null}
           {t('matchSkip')}
         </button>
         <span className="flex-1" />
+        {canMatchFolder ? (
+          <button
+            type="button"
+            className={sameFolderCount > 1 ? adminButtonLightClass : adminButtonClass}
+            disabled={!target || busy}
+            onClick={() => resolve('match-folder')}
+          >
+            {match.isPending && pendingAction === 'match-folder' ? (
+              <LoaderCircle className="animate-spin" aria-hidden="true" />
+            ) : null}
+            {folderCountLabel ? t('matchSubmitFolderCount', { count: folderCountLabel }) : t('matchSubmitFolder')}
+          </button>
+        ) : null}
         <button
           type="button"
-          className={adminButtonLightClass}
+          className={canMatchFolder && sameFolderCount > 1 ? adminButtonClass : adminButtonLightClass}
           disabled={!target || busy}
           onClick={() => resolve('match')}
         >
-          {match.isPending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}
+          {match.isPending && pendingAction === 'match' ? (
+            <LoaderCircle className="animate-spin" aria-hidden="true" />
+          ) : null}
           {t('matchSubmit')}
         </button>
       </div>

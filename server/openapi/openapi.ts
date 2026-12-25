@@ -6540,6 +6540,44 @@ function schemas() {
         },
       ],
     },
+    StorageScanFileMatchInput: {
+      description: 'The manual match target submitted for an unidentified file.',
+      oneOf: [
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'mediaKey'],
+          properties: { kind: { const: 'album' }, mediaKey: { type: 'string', minLength: 1, maxLength: 300 } },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'mediaKey'],
+          properties: { kind: { const: 'book' }, mediaKey: { type: 'string', minLength: 1, maxLength: 300 } },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'tmdbId'],
+          properties: { kind: { const: 'movie' }, tmdbId: { type: 'integer', minimum: 1 } },
+        },
+        {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'tmdbId', 'seasonNumber', 'episodeNumber'],
+          properties: {
+            kind: { const: 'tv' },
+            tmdbId: { type: 'integer', minimum: 1 },
+            seasonNumber: { type: 'integer', minimum: 0 },
+            episodeNumber: { type: 'integer', minimum: 1 },
+            matchFolder: {
+              type: 'boolean',
+              description: 'When true, also match other unidentified video files in the same folder to this series.',
+            },
+          },
+        },
+      ],
+    },
     StorageScanFile: {
       type: 'object',
       additionalProperties: false,
@@ -6617,6 +6655,11 @@ function schemas() {
           },
         },
         match: { oneOf: [{ $ref: '#/components/schemas/StorageScanFileMatch' }, { type: 'null' }] },
+        matchedCount: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Total files matched in this request when matching a folder.',
+        },
         scannedAt: { ...dateTime, description: 'When the latest scan found the file.' },
       },
     },
@@ -8913,7 +8956,7 @@ function storageScanFilePaths() {
         parameters: [...parameters, fileId],
         requestBody: {
           required: true,
-          content: { 'application/json': { schema: { $ref: '#/components/schemas/StorageScanFileMatch' } } },
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/StorageScanFileMatchInput' } } },
         },
         responses: { '200': success('#/components/schemas/StorageScanFile'), ...errors },
       },

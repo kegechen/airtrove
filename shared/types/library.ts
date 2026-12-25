@@ -233,6 +233,10 @@ export type StorageScanFileMatch =
   | { kind: 'album'; mediaKey: string }
   | { kind: 'book'; mediaKey: string }
 
+export type StorageScanFileMatchInput =
+  | Exclude<StorageScanFileMatch, { kind: 'tv' }>
+  | (Extract<StorageScanFileMatch, { kind: 'tv' }> & { matchFolder?: boolean })
+
 export interface StorageScanFile {
   id: string
   scanId: string
@@ -248,6 +252,7 @@ export interface StorageScanFile {
   guessed: boolean
   media: StorageScanFileMedia | null
   match: StorageScanFileMatch | null
+  matchedCount?: number
   scannedAt: string
 }
 

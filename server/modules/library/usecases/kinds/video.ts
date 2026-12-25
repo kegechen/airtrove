@@ -49,17 +49,21 @@ export const videoLibraryKind: LibraryKind = {
     if (source.from === 'match') {
       const { match } = source
       if (match.kind !== 'movie' && match.kind !== 'tv') return null
-      return placeTitle(deps, {
-        kind: match.kind,
-        tmdbId: match.tmdbId,
-        seasonNumber: match.kind === 'tv' ? match.seasonNumber : null,
-        episodeNumber: match.kind === 'tv' ? match.episodeNumber : null,
-      })
+      return placeTitle(
+        deps,
+        {
+          kind: match.kind,
+          tmdbId: match.tmdbId,
+          seasonNumber: match.kind === 'tv' ? match.seasonNumber : null,
+          episodeNumber: match.kind === 'tv' ? match.episodeNumber : null,
+        },
+        source.memo,
+      )
     }
     if (source.from === 'scan') {
       const place = await identifyScannedFile(deps, source)
       if (!place) return null
-      return { ...(await placeTitle(deps, place)), mediaInfo: scannedMediaInfo(source.media) }
+      return { ...(await placeTitle(deps, place, source.memo)), mediaInfo: scannedMediaInfo(source.media) }
     }
     const { file } = source
     if (!this.owns(file)) return null
@@ -139,8 +143,8 @@ export async function describeSeason(
   return (await deps.libraryCatalog.describe(title)).at(-1) as string
 }
 
-async function placeTitle(deps: Deps, place: TitlePlace): Promise<FilePlacement> {
-  const source = await resolveSourceTarget(deps, 'tmdb')
+async function placeTitle(deps: Deps, place: TitlePlace, memo?: ScanMemo): Promise<FilePlacement> {
+  const source = await resolveTmdbSource(deps, memo)
   if (place.kind === 'movie') {
     const key = movieKey(place.tmdbId)
     if (await deps.libraryCatalog.knows(key)) return { collection: 'movies', items: [{ key }] }
@@ -154,14 +158,23 @@ async function placeTitle(deps: Deps, place: TitlePlace): Promise<FilePlacement>
   }
   const series = seriesKey(place.tmdbId)
   const items: CatalogNode[] = [
-    (await deps.libraryCatalog.knows(series))
+    (await knowsCatalogKey(deps, series, `series:${place.tmdbId}`, memo))
       ? { key: series }
       : { key: series, ...(await readTitle(deps, source, 'tv', place.tmdbId)), fresh: false },
   ]
   if (place.seasonNumber === null) return { collection: 'tvshows', items }
   const seasonNumber = place.seasonNumber
+  const seasonCacheKey = `${place.tmdbId}:${seasonNumber}`
   let season: Promise<MediaSeasonDetails | null> | null = null
   const readSeason = () => {
+    if (memo) {
+      memo.seasons ??= new Map()
+      const cached = memo.seasons.get(seasonCacheKey)
+      if (cached) return cached
+      const fetched = deps.mediaProvider.season(source, place.tmdbId, seasonNumber).catch(() => null)
+      memo.seasons.set(seasonCacheKey, fetched)
+      return fetched
+    }
     season ??= deps.mediaProvider.season(source, place.tmdbId, seasonNumber).catch(() => null)
     return season
   }
@@ -171,7 +184,7 @@ async function placeTitle(deps: Deps, place: TitlePlace): Promise<FilePlacement>
     seasonNumber,
   }
   items.push(
-    (await deps.libraryCatalog.knows(seasonItem))
+    (await knowsCatalogKey(deps, seasonItem, `season:${seasonCacheKey}`, memo))
       ? { key: seasonItem, indexNumber: seasonNumber }
       : { key: seasonItem, indexNumber: seasonNumber, ...seasonNode(await readSeason(), seasonNumber) },
   )
@@ -190,6 +203,27 @@ async function placeTitle(deps: Deps, place: TitlePlace): Promise<FilePlacement>
 async function readReleases(deps: Deps, source: SourceTarget, tmdbId: number): Promise<CardReleases> {
   const today = new Date().toISOString().slice(0, 10)
   return (await deps.mediaProvider.schedule(source, 'movie', tmdbId, { from: today, to: today })).releases
+}
+
+function resolveTmdbSource(deps: Deps, memo?: ScanMemo): Promise<SourceTarget> {
+  if (!memo) return resolveSourceTarget(deps, 'tmdb')
+  if (!memo.tmdbSource) {
+    memo.tmdbSource = resolveSourceTarget(deps, 'tmdb').catch((error) => {
+      memo.tmdbSource = undefined
+      throw error
+    })
+  }
+  return memo.tmdbSource
+}
+
+async function knowsCatalogKey(deps: Deps, key: CatalogKey, cacheKey: string, memo?: ScanMemo): Promise<boolean> {
+  if (memo?.knownCatalogKeys?.has(cacheKey)) return true
+  const known = await deps.libraryCatalog.knows(key)
+  if (known && memo) {
+    memo.knownCatalogKeys ??= new Set()
+    memo.knownCatalogKeys.add(cacheKey)
+  }
+  return known
 }
 
 type CardReleases = NonNullable<CardDetails['releases']>

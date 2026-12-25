@@ -130,6 +130,7 @@ export function createUnidentifiedFilesRepo(db: Db): UnidentifiedFilesRepo {
     },
 
     async inFolder(input) {
+      const prefix = input.folder ? `${input.folder}/` : null
       const rows = await db
         .select()
         .from(storageUnidentifiedFiles)
@@ -138,8 +139,8 @@ export function createUnidentifiedFilesRepo(db: Db): UnidentifiedFilesRepo {
             eq(storageUnidentifiedFiles.storageId, input.storageId),
             eq(storageUnidentifiedFiles.collectionType, input.collectionType),
             awaitingMatch,
-            input.folder
-              ? sql`substr(${storageUnidentifiedFiles.path}, 1, ${input.folder.length + 1}) = ${`${input.folder}/`}`
+            prefix
+              ? sql`substr(ltrim(${storageUnidentifiedFiles.path}, '/'), 1, length(${prefix})) = ${prefix}`
               : undefined,
           ),
         )

@@ -3,7 +3,7 @@ import type {
   StorageScan,
   StorageScanFile,
   StorageScanFileCandidate,
-  StorageScanFileMatch,
+  StorageScanFileMatchInput,
   StorageUsageReport,
 } from '@shared/types/library'
 import { apiRequest, jsonBody, query } from './client'
@@ -47,7 +47,7 @@ export async function listScanFileCandidates(fileId: string): Promise<StorageSca
   return result.items
 }
 
-export function matchScanFile(fileId: string, match: StorageScanFileMatch) {
+export function matchScanFile(fileId: string, match: StorageScanFileMatchInput) {
   return apiRequest<StorageScanFile>(
     `/api/storage-scan-files/${encodeURIComponent(fileId)}/match`,
     'Failed to match the file.',

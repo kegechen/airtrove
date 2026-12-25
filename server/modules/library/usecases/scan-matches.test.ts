@@ -538,4 +538,197 @@ describe('scan matches', () => {
       candidates.find((candidate) => candidate.kind === 'video' && candidate.media.kind === 'movie'),
     ).toMatchObject({ best: false })
   })
+
+  it('batch-matches same-folder TV episodes when matchFolder is true and reuses cached season metadata', async () => {
+    const folder = 'Shared/CartoonShow/CartoonShow.PinYin.S01.2022.2160p.HQ.WEB-DL.AAC.H265'
+    const episodeFile = (
+      id: string,
+      name: string,
+      overrides: Partial<StorageScanFileRecord> = {},
+    ): StorageScanFileRecord =>
+      scanFile({
+        id,
+        path: `${folder}/${name}`,
+        objectKey: `${folder}/${name}`,
+        name,
+        collectionType: 'tvshows',
+        guess: { title: 'CartoonShow', creator: null, year: 2022, seasonNumber: 1, episodeNumber: null },
+        ...overrides,
+      })
+
+    const { deps, rows, catalog, provider } = fakeDeps([
+      episodeFile('ep-1', 'CartoonShow.PinYin.S01E01.2022.2160p.HQ.WEB-DL.AAC.H265.mp4', {
+        guess: { title: 'CartoonShow', creator: null, year: 2022, seasonNumber: 1, episodeNumber: 1 },
+      }),
+      episodeFile('ep-9', 'CartoonShow.PinYin.S01E09.2022.2160p.HQ.WEB-DL.AAC.H265.mp4', {
+        guess: { title: 'CartoonShow', creator: null, year: 2022, seasonNumber: 1, episodeNumber: 9 },
+      }),
+      episodeFile('ep-10-zh', 'CartoonShow 第10集 2022 2160p.mp4', {
+        collectionType: 'movies',
+        guess: { title: 'CartoonShow', creator: null, year: 2022, seasonNumber: null, episodeNumber: null },
+      }),
+      episodeFile('ep-11-explicit', 'CartoonShow.EP11.2160p.H265.mp4', {
+        collectionType: 'movies',
+        guess: { title: 'CartoonShow', creator: null, year: null, seasonNumber: null, episodeNumber: null },
+      }),
+      episodeFile('ep-dup', 'CartoonShow.PinYin.S01E09.Alt.2022.2160p.mp4', {
+        guess: { title: 'CartoonShow', creator: null, year: 2022, seasonNumber: 1, episodeNumber: 9 },
+      }),
+      episodeFile('ep-no-num', 'CartoonShow.2022.2160p.H265.Trailer.mp4', {
+        collectionType: 'movies',
+        guess: { title: 'CartoonShow', creator: null, year: 2022, seasonNumber: null, episodeNumber: null },
+      }),
+      scanFile({
+        id: 'other-folder',
+        path: 'Shared/OtherShow/OtherShow.S01E02.mp4',
+        objectKey: 'Shared/OtherShow/OtherShow.S01E02.mp4',
+        name: 'OtherShow.S01E02.mp4',
+        collectionType: 'tvshows',
+        guess: { title: 'OtherShow', creator: null, year: null, seasonNumber: 1, episodeNumber: 2 },
+      }),
+    ])
+
+    const matched = await matchScanFile(
+      deps,
+      'ep-1',
+      { kind: 'tv', tmdbId: 200100, seasonNumber: 1, episodeNumber: 1 },
+      100,
+      { matchFolder: true },
+    )
+
+    expect(matched).toMatchObject({
+      status: 'matched',
+      match: { kind: 'tv', tmdbId: 200100, seasonNumber: 1, episodeNumber: 1 },
+      matchedCount: 4,
+    })
+    expect(rows.get('ep-1')?.status).toBe('matched')
+    expect(rows.get('ep-9')?.match).toEqual({ kind: 'tv', tmdbId: 200100, seasonNumber: 1, episodeNumber: 9 })
+    expect(rows.get('ep-10-zh')?.match).toEqual({ kind: 'tv', tmdbId: 200100, seasonNumber: 1, episodeNumber: 10 })
+    expect(rows.get('ep-11-explicit')?.match).toEqual({
+      kind: 'tv',
+      tmdbId: 200100,
+      seasonNumber: 1,
+      episodeNumber: 11,
+    })
+    expect(rows.get('ep-dup')?.status).toBe('unidentified')
+    expect(rows.get('ep-no-num')?.status).toBe('unidentified')
+    expect(rows.get('other-folder')?.status).toBe('unidentified')
+    expect(catalog.file).toHaveBeenCalledTimes(4)
+    expect(provider.season).toHaveBeenCalledTimes(1)
+  })
+
+  it('propagates corrected season while preserving distinct explicit seasons, and keeps single-file match default', async () => {
+    const folder = 'TV/MultiSeason'
+    const make = (id: string, name: string, seasonNumber: number | null, episodeNumber: number | null) =>
+      scanFile({
+        id,
+        path: `${folder}/${name}`,
+        objectKey: `${folder}/${name}`,
+        name,
+        collectionType: 'tvshows',
+        guess: { title: 'MultiSeason', creator: null, year: null, seasonNumber, episodeNumber },
+      })
+
+    const single = fakeDeps([make('a', 'Show.S01E01.mkv', 1, 1), make('b', 'Show.S01E02.mkv', 1, 2)])
+    const singleResult = await matchScanFile(single.deps, 'a', {
+      kind: 'tv',
+      tmdbId: 500,
+      seasonNumber: 2,
+      episodeNumber: 1,
+    })
+    expect(singleResult.matchedCount).toBeUndefined()
+    expect(single.rows.get('b')?.status).toBe('unidentified')
+
+    const batch = fakeDeps([
+      make('a', 'Show.S01E01.mkv', 1, 1),
+      make('b', 'Show.S01E02.mkv', 1, 2),
+      make('c', 'Show.S02E01.mkv', 2, 1),
+    ])
+    const batchResult = await matchScanFile(
+      batch.deps,
+      'a',
+      { kind: 'tv', tmdbId: 500, seasonNumber: 3, episodeNumber: 1 },
+      200,
+      { matchFolder: true },
+    )
+    expect(batchResult.matchedCount).toBe(3)
+    expect(batch.rows.get('a')?.match).toEqual({ kind: 'tv', tmdbId: 500, seasonNumber: 3, episodeNumber: 1 })
+    expect(batch.rows.get('b')?.match).toEqual({ kind: 'tv', tmdbId: 500, seasonNumber: 3, episodeNumber: 2 })
+    expect(batch.rows.get('c')?.match).toEqual({ kind: 'tv', tmdbId: 500, seasonNumber: 2, episodeNumber: 1 })
+  })
+
+  it('ignores misleading year/resolution tokens, handles version suffixes, tolerates sibling resolve errors, and skips storage roots', async () => {
+    const folder = 'TV/EdgeCases'
+    const make = (id: string, name: string, overrides: Partial<StorageScanFileRecord> = {}) =>
+      scanFile({
+        id,
+        path: `${folder}/${name}`,
+        objectKey: `${folder}/${name}`,
+        name,
+        collectionType: 'movies',
+        guess: { title: 'EdgeCases', creator: null, year: null, seasonNumber: null, episodeNumber: null },
+        ...overrides,
+      })
+
+    const { deps, rows, repo } = fakeDeps([
+      make('ep-1', 'Show.S01E01.mkv', {
+        collectionType: 'tvshows',
+        guess: { title: 'Show', creator: null, year: null, seasonNumber: 1, episodeNumber: 1 },
+      }),
+      make('ep-2-v2', 'Show.EP02v2.1080p.mkv'),
+      make('ep-3-v2', 'Show - 03v2 [1080p].mkv'),
+      make('ep-4-err', 'Show.E04.mkv'),
+      make('wall-e', 'WALL-E.2008.1080p.mkv'),
+      make('formula-e', 'Formula.E.2023.Highlights.mkv'),
+      make('e-res', 'Show.E-1080.mkv'),
+    ])
+    const originalResolve = repo.resolve
+    repo.resolve = vi.fn(async (id, patch) => {
+      if (id === 'ep-4-err') throw new Error('transient D1 error')
+      return originalResolve(id, patch)
+    })
+
+    const matched = await matchScanFile(
+      deps,
+      'ep-1',
+      { kind: 'tv', tmdbId: 777, seasonNumber: 1, episodeNumber: 1 },
+      300,
+      { matchFolder: true },
+    )
+    expect(matched.matchedCount).toBe(3)
+    expect(rows.get('ep-2-v2')?.match).toEqual({ kind: 'tv', tmdbId: 777, seasonNumber: 1, episodeNumber: 2 })
+    expect(rows.get('ep-3-v2')?.match).toEqual({ kind: 'tv', tmdbId: 777, seasonNumber: 1, episodeNumber: 3 })
+    expect(rows.get('ep-4-err')?.status).toBe('unidentified')
+    expect(rows.get('wall-e')?.status).toBe('unidentified')
+    expect(rows.get('formula-e')?.status).toBe('unidentified')
+    expect(rows.get('e-res')?.status).toBe('unidentified')
+
+    const driveRoot = fakeDeps([
+      scanFile({
+        id: 'root-1',
+        path: 'folder-id:root/Show.S01E01.mkv',
+        objectKey: 'folder-id:root/Show.S01E01.mkv',
+        name: 'Show.S01E01.mkv',
+        collectionType: 'tvshows',
+        guess: { title: 'Show', creator: null, year: null, seasonNumber: 1, episodeNumber: 1 },
+      }),
+      scanFile({
+        id: 'root-2',
+        path: 'folder-id:root/Show.S01E02.mkv',
+        objectKey: 'folder-id:root/Show.S01E02.mkv',
+        name: 'Show.S01E02.mkv',
+        collectionType: 'tvshows',
+        guess: { title: 'Show', creator: null, year: null, seasonNumber: 1, episodeNumber: 2 },
+      }),
+    ])
+    const rootResult = await matchScanFile(
+      driveRoot.deps,
+      'root-1',
+      { kind: 'tv', tmdbId: 777, seasonNumber: 1, episodeNumber: 1 },
+      301,
+      { matchFolder: true },
+    )
+    expect(rootResult.matchedCount).toBeUndefined()
+    expect(driveRoot.rows.get('root-2')?.status).toBe('unidentified')
+  })
 })

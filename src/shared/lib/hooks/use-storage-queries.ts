@@ -1,4 +1,4 @@
-import type { StorageScan, StorageScanFileMatch } from '@shared/types/library'
+import type { StorageScan, StorageScanFileMatchInput } from '@shared/types/library'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import {
@@ -130,7 +130,7 @@ export function useScanMatchSearch(kind: 'album' | 'book', query: string | null)
   })
 }
 
-function useResolveScanFile<T>(mutationFn: (input: T) => Promise<unknown>) {
+function useResolveScanFile<TInput, TResult>(mutationFn: (input: TInput) => Promise<TResult>) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn,
@@ -145,7 +145,7 @@ function useResolveScanFile<T>(mutationFn: (input: T) => Promise<unknown>) {
 }
 
 export function useMatchScanFile() {
-  return useResolveScanFile((input: { fileId: string; match: StorageScanFileMatch }) =>
+  return useResolveScanFile((input: { fileId: string; match: StorageScanFileMatchInput }) =>
     matchScanFile(input.fileId, input.match),
   )
 }
