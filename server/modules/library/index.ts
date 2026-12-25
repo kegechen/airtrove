@@ -92,7 +92,7 @@ export {
 export type { LibraryKind, LibraryKindDeps, LibraryKindReads } from './usecases/kinds/kind'
 export { completeAlbumCover, createMusicLibraryKind, isAlbumKey, type MusicLibraryKind } from './usecases/kinds/music'
 export { describeSeason, seasonKey, videoLibraryKind } from './usecases/kinds/video'
-export { fileDownloadedFile, fileFiled, fileRemoved } from './usecases/library-files'
+export { fileDownloadedFile, fileFiled, fileRemoved, storedFilePlayback } from './usecases/library-files'
 export { enrichMediaExtras, refreshLibraryMetadata } from './usecases/metadata'
 export { claimMetadataRead } from './usecases/metadata-read-lease'
 export { joinSongsLeftByMovedFiles } from './usecases/moved-songs'
