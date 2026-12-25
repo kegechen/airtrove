@@ -170,15 +170,68 @@ describe('Aliyun Drive authorization', () => {
     expect(saveCredentials).toHaveBeenCalledTimes(1)
     await expect(decryptConnectorPayload(SECRET, record.credentialsEncrypted)).resolves.toMatchObject({
       refreshToken: 'refresh-2',
+      accessToken: 'access-2',
     })
 
-    session.invalidate()
-    await expect(session.accessToken()).resolves.toBe('access-3')
-    expect(oauth.refresh).toHaveBeenLastCalledWith({ client: CLIENT, refreshToken: 'refresh-2' })
+    // A fresh isolate (new cache entry) reuses the persisted fresh access token concurrently without re-rotating.
+    const coldIsolateSession = createAliyunDriveSession(
+      deps,
+      SECRET,
+      `${record.id}-cold-isolate`,
+      record.credentialsEncrypted,
+    )
+    await expect(Promise.all([coldIsolateSession.accessToken(), coldIsolateSession.accessToken()])).resolves.toEqual([
+      'access-2',
+      'access-2',
+    ])
+    expect(oauth.refresh).toHaveBeenCalledTimes(1)
+
+    // Invalidating while cold hydration is in flight must not resurrect the invalidated token.
+    const raceSession = createAliyunDriveSession(deps, SECRET, `${record.id}-race`, record.credentialsEncrypted)
+    const pendingRead = raceSession.accessToken()
+    raceSession.invalidate()
+    await expect(pendingRead).resolves.toBe('access-3')
+    expect(oauth.refresh).toHaveBeenCalledTimes(2)
+
+    // Concurrent calls when persisted credentials have no cached accessToken still only refresh once.
+    const noTokenRecord = {
+      ...record,
+      id: `${record.id}-concurrent-miss`,
+      credentialsEncrypted: await encryptConnectorPayload(SECRET, { ...CLIENT, refreshToken: 'refresh-3' }),
+    }
+    const noTokenDeps = {
+      ...deps,
+      storagesRepo: {
+        get: async () => noTokenRecord,
+        listEnabled: async () => [noTokenRecord],
+        saveCredentials: async (_id: string, next: string) => {
+          noTokenRecord.credentialsEncrypted = next
+          return true
+        },
+      } as unknown as Deps['storagesRepo'],
+    }
+    const missSession = createAliyunDriveSession(
+      noTokenDeps,
+      SECRET,
+      noTokenRecord.id,
+      noTokenRecord.credentialsEncrypted,
+    )
+    await expect(Promise.all([missSession.accessToken(), missSession.accessToken()])).resolves.toEqual([
+      'access-4',
+      'access-4',
+    ])
+    expect(oauth.refresh).toHaveBeenCalledTimes(3)
+
+    // Re-seed record with latest refresh token and verify explicit invalidation + cron rotation.
+    record.credentialsEncrypted = noTokenRecord.credentialsEncrypted
+    const syncedSession = createAliyunDriveSession(deps, SECRET, record.id, record.credentialsEncrypted)
+    syncedSession.invalidate()
+    await expect(syncedSession.accessToken()).resolves.toBe('access-5')
+    expect(oauth.refresh).toHaveBeenLastCalledWith({ client: CLIENT, refreshToken: 'refresh-4' })
 
     await refreshAliyunDriveSessions(deps, SECRET)
     await expect(decryptConnectorPayload(SECRET, record.credentialsEncrypted)).resolves.toMatchObject({
-      refreshToken: 'refresh-4',
+      refreshToken: 'refresh-6',
     })
   })
 

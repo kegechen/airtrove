@@ -999,10 +999,12 @@ describe('drive accounts', () => {
     const { config } = await resolveStorageConfig(authorized, SECRET, created.id)
     expect(config.credentials).toEqual({ driveSession: 'rotated' })
     expect(refresh).toHaveBeenCalledWith(client, 'original')
-    expect(await decryptConnectorPayload(SECRET, store.get(created.id)!.credentialsEncrypted)).toEqual({
+    expect(await decryptConnectorPayload(SECRET, store.get(created.id)!.credentialsEncrypted)).toMatchObject({
       clientId: 'app',
       clientSecret: 'private-secret',
       refreshToken: 'next',
+      accessToken: 'rotated',
+      accessTokenExpiresAt: expect.any(Number),
     })
     const state = await config.uploadState!.seal({ private: 'signed' })
     expect(state).not.toContain('signed')

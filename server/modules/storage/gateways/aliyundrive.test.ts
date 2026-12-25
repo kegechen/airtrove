@@ -315,13 +315,46 @@ describe('Aliyun Drive storage gateway', () => {
   })
 
   it('[spec: storages/aliyundrive-files] opens a stored file through a direct download link', async () => {
-    const { drive, config, gateway } = await setup()
+    const { drive, fetchImpl, config, gateway } = await setup()
     drive.add('resource', 'root', 'Film.mkv', 'file', 3)
     const link = await gateway.createDownloadLink?.(config, { objectKey: 'Film.mkv', expiresInSeconds: 3600 })
     expect(link).toContain('expires=3600')
+    const driveInfoCallsAfterFirst = drive.calls.filter((call) => call === '/adrive/v1.0/user/getDriveInfo').length
+    expect(driveInfoCallsAfterFirst).toBe(1)
     expect(await gateway.createDownloadLink?.(config, { objectKey: 'Film.mkv', expiresInSeconds: 10 })).toContain(
       'expires=60',
     )
+    expect(drive.calls.filter((call) => call === '/adrive/v1.0/user/getDriveInfo')).toHaveLength(
+      driveInfoCallsAfterFirst,
+    )
+    // probe() must still hit /adrive/v1.0/user/getDriveInfo even when driveIdCache is warm.
+    await gateway.probe(config)
+    const driveInfoCallsAfterProbe = drive.calls.filter((call) => call === '/adrive/v1.0/user/getDriveInfo').length
+    expect(driveInfoCallsAfterProbe).toBe(driveInfoCallsAfterFirst + 1)
+
+    // After a 401 retry switches to a fresh access token, driveIdCache must store under the new token's seed.
+    let token = 'expired-token'
+    const validToken = await config.session!.accessToken()
+    const rotatingConfig: StorageConfig = {
+      ...config,
+      session: {
+        async accessToken() {
+          return token
+        },
+        invalidate() {
+          token = validToken
+        },
+      },
+    }
+    const rotatingGateway = createAliyunDriveStorageGateway(fetchImpl)
+    expect(await rotatingGateway.createDownloadLink?.(rotatingConfig, { objectKey: 'Film.mkv', expiresInSeconds: 3600 })).toContain(
+      'expires=3600',
+    )
+    const callsAfterRetry = drive.calls.filter((call) => call === '/adrive/v1.0/user/getDriveInfo').length
+    expect(await rotatingGateway.createDownloadLink?.(rotatingConfig, { objectKey: 'Film.mkv', expiresInSeconds: 3600 })).toContain(
+      'expires=3600',
+    )
+    expect(drive.calls.filter((call) => call === '/adrive/v1.0/user/getDriveInfo')).toHaveLength(callsAfterRetry)
     expect(await gateway.createDownloadLink?.(config, { objectKey: 'Film.mkv', expiresInSeconds: 99_999 })).toContain(
       'expires=14400',
     )

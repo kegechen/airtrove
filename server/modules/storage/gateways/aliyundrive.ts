@@ -60,12 +60,15 @@ export class AliyunDriveStorageError extends Error {
   }
 }
 
+const MAX_CACHED_DRIVE_IDS = 64
+
 class AliyunDriveApi {
   private driveId: Promise<string> | null = null
 
   constructor(
     private readonly fetchImpl: typeof fetch,
     private readonly config: StorageConfig,
+    private readonly driveIdCache?: Map<string, string>,
   ) {}
 
   async call<T = unknown>(path: string, body: Record<string, unknown> = {}, retried = false): Promise<T> {
@@ -94,13 +97,29 @@ class AliyunDriveApi {
   }
 
   drive(): Promise<string> {
-    this.driveId ??= this.resolveDrive()
+    this.driveId ??= this.resolveDrive(true)
     return this.driveId
   }
 
-  private async resolveDrive(): Promise<string> {
+  probeDrive(): Promise<string> {
+    return this.resolveDrive(false)
+  }
+
+  private async resolveDrive(useCache: boolean): Promise<string> {
     const bucket = this.config.bucket.trim()
     if (bucket !== 'resource' && bucket !== 'backup') return bucket
+    if (useCache && this.driveIdCache) {
+      const seed = await this.tokenSeed()
+      if (seed) {
+        const readKey = `${apiBase(this.config)}\0${bucket}\0${seed}`
+        const cached = this.driveIdCache.get(readKey)
+        if (cached) {
+          this.driveIdCache.delete(readKey)
+          this.driveIdCache.set(readKey, cached)
+          return cached
+        }
+      }
+    }
     const info = driveInfo.parse(await this.call('/adrive/v1.0/user/getDriveInfo'))
     const id = bucket === 'resource' ? info.resource_drive_id : info.backup_drive_id
     if (!id) {
@@ -108,6 +127,19 @@ class AliyunDriveApi {
         `Airtrove is not authorized for the ${bucket} drive of this Aliyun Drive account.`,
         404,
       )
+    }
+    if (useCache && this.driveIdCache) {
+      const writeSeed = await this.tokenSeed()
+      if (writeSeed) {
+        const writeKey = `${apiBase(this.config)}\0${bucket}\0${writeSeed}`
+        if (!this.driveIdCache.has(writeKey) && this.driveIdCache.size >= MAX_CACHED_DRIVE_IDS) {
+          const oldest = this.driveIdCache.keys().next().value
+          if (oldest !== undefined) this.driveIdCache.delete(oldest)
+        } else {
+          this.driveIdCache.delete(writeKey)
+        }
+        this.driveIdCache.set(writeKey, id)
+      }
     }
     return id
   }
@@ -234,7 +266,9 @@ export function createAliyunDriveStorageGateway(
   fetchImpl: typeof fetch = (input, init) => globalThis.fetch(input, init),
   now: () => Date = () => new Date(),
 ): StorageGateway {
-  const api = (config: StorageConfig, request: typeof fetch = fetchImpl) => new AliyunDriveApi(request, config)
+  const driveIdCache = new Map<string, string>()
+  const api = (config: StorageConfig, request: typeof fetch = fetchImpl) =>
+    new AliyunDriveApi(request, config, driveIdCache)
   const grant = (part: z.infer<typeof partInfo>): DownloadUploadPartGrant => ({
     partNumber: part.part_number,
     url: part.upload_url,
@@ -248,7 +282,7 @@ export function createAliyunDriveStorageGateway(
     rapidUploadSeed,
 
     async probe(config) {
-      await api(config).drive()
+      await api(config).probeDrive()
     },
 
     async readQuota(config) {

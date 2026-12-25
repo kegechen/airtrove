@@ -23,9 +23,16 @@ export interface TokenRotation {
 
 type SessionDeps = Pick<StorageDeps, 'storagesRepo' | 'leases'>
 
+interface StoredRotatingCredentials extends StorageCredentialsInput {
+  accessToken?: string
+  accessTokenExpiresAt?: number
+}
+
 interface SessionState {
   sealed: string
   token?: { accessToken: string; expiresAt: number }
+  invalidated?: boolean
+  hydrating?: Promise<{ accessToken: string; expiresAt: number } | null>
   pending?: Promise<{ accessToken: string; expiresAt: number }>
 }
 
@@ -34,13 +41,37 @@ const sessions = new Map<string, SessionState>()
 function sessionState(id: string, sealed: string): SessionState {
   const current = sessions.get(id)
   if (current?.sealed === sealed) return current
-  const state = { sealed }
+  const state: SessionState = { sealed }
   sessions.set(id, state)
   return state
 }
 
+async function readPersistedToken(
+  secret: string,
+  sealed: string,
+): Promise<{ accessToken: string; expiresAt: number } | null> {
+  try {
+    const stored = (await decryptConnectorPayload(secret, sealed)) as StoredRotatingCredentials
+    if (
+      typeof stored?.accessToken === 'string' &&
+      stored.accessToken &&
+      typeof stored.accessTokenExpiresAt === 'number' &&
+      isFresh(stored.accessTokenExpiresAt)
+    ) {
+      return { accessToken: stored.accessToken, expiresAt: stored.accessTokenExpiresAt }
+    }
+  } catch {
+    // Fall back to refreshRotatingSession which surfaces credential errors consistently.
+  }
+  return null
+}
+
 export function isFresh(expiresAt: number, now = Date.now()): boolean {
   return expiresAt - EXPIRY_MARGIN_MS > now
+}
+
+function freshToken(state: SessionState, validForMs: number): { accessToken: string; expiresAt: number } | null {
+  return state.token && isFresh(state.token.expiresAt, Date.now() + validForMs) ? state.token : null
 }
 
 export function createRotatingSession(
@@ -51,8 +82,24 @@ export function createRotatingSession(
   rotation: TokenRotation,
 ): StorageSession {
   const state = sessionState(storageId, sealed)
-  const token = (validForMs: number) => {
-    if (state.token && isFresh(state.token.expiresAt, Date.now() + validForMs)) return state.token
+  const token = async (validForMs: number) => {
+    const existing = freshToken(state, validForMs)
+    if (existing) return existing
+    if (!state.token && !state.invalidated && !state.pending) {
+      const sealedBefore = state.sealed
+      state.hydrating ??= readPersistedToken(secret, sealedBefore).finally(() => {
+        state.hydrating = undefined
+      })
+      const persisted = await state.hydrating
+      const afterHydrate = freshToken(state, validForMs)
+      if (afterHydrate) return afterHydrate
+      if (persisted && !state.invalidated && !state.pending && !state.token && state.sealed === sealedBefore) {
+        state.token = persisted
+        if (isFresh(persisted.expiresAt, Date.now() + validForMs)) return persisted
+      }
+    }
+    const ready = freshToken(state, validForMs)
+    if (ready) return ready
     state.pending ??= refreshRotatingSession(deps, secret, storageId, rotation, state).finally(() => {
       state.pending = undefined
     })
@@ -64,6 +111,7 @@ export function createRotatingSession(
     },
     invalidate() {
       state.token = undefined
+      state.invalidated = true
     },
     async lease(validForMs) {
       return { ...(await token(validForMs)) }
@@ -124,11 +172,17 @@ async function refreshRotatingSession(
       const record = await repo.get(storageId)
       if (!record) throw rotation.unauthorized(`The ${rotation.provider} storage no longer exists.`)
       if (record.credentialsEncrypted !== expected) throw new StaleWriteError()
-      const stored = (await decryptConnectorPayload(secret, record.credentialsEncrypted)) as StorageCredentialsInput
+      const stored = (await decryptConnectorPayload(secret, record.credentialsEncrypted)) as StoredRotatingCredentials
       const tokens = await rotation.rotate(stored, record)
-      const sealed = await encryptConnectorPayload(secret, { ...stored, refreshToken: tokens.refreshToken })
+      const sealed = await encryptConnectorPayload(secret, {
+        ...stored,
+        refreshToken: tokens.refreshToken,
+        accessToken: tokens.accessToken,
+        accessTokenExpiresAt: tokens.expiresAt,
+      })
       if (!(await repo.saveCredentials(storageId, sealed, expected))) throw new StaleWriteError()
       state.sealed = sealed
+      state.invalidated = false
       state.token = { accessToken: tokens.accessToken, expiresAt: tokens.expiresAt }
       return state.token
     } finally {
