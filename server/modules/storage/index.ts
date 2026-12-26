@@ -26,7 +26,7 @@ export type {
   StoredFileProxy,
   StoredFileRequest,
 } from './ports'
-export { CookieCloudError, DriveProofRequired, type ReadRange } from './ports'
+export { CookieCloudError, DriveProofRequired, PlaybackRefusedError, type ReadRange } from './ports'
 export { AliyunDriveAuthorizationError, refreshAliyunDriveSessions } from './usecases/aliyundrive-authorization'
 export {
   type InstantTransferInput,
@@ -49,11 +49,14 @@ export { openRapidUploadChallenge, type RapidUploadChallenge, redeemRapidUploadT
 export { removeStoredFile, type StoredFileRemoval } from './usecases/remove-stored-file'
 export { countedStorages, resolveStorageConfig } from './usecases/storages'
 export {
+  ArchivedFileError,
   type ArchivedFileStream,
   type HlsLink,
   openArchivedFile,
   openArchivedFilePart,
+  openRawDownloadTarget,
   openStoredFile,
+  type RawDownloadTarget,
   requireStorageGateway,
 } from './usecases/stored-files'
 export { refreshZpanSessions, ZpanAuthorizationError } from './usecases/zpan-authorization'

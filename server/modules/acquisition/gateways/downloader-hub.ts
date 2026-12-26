@@ -1,6 +1,12 @@
 import type { StreamLayout } from '../domain/download-stream'
 import type { NodeRpcAnswer } from '../domain/node-rpc'
-import type { AgentTaskAssignment, DownloaderHubGateway, DownloaderHubStatus, StreamPieceWaitResult } from '../ports'
+import type {
+  AgentTaskAssignment,
+  DownloaderHubGateway,
+  DownloaderHubStatus,
+  LanNodeRpcResult,
+  StreamPieceWaitResult,
+} from '../ports'
 
 export function createDownloaderHubGateway(namespace: DurableObjectNamespace): DownloaderHubGateway {
   return {
@@ -16,6 +22,11 @@ export function createDownloaderHubGateway(namespace: DurableObjectNamespace): D
     async callNode(downloaderId, downloadId, calls, timeoutMs) {
       const response = await post(hub(namespace, downloaderId), '/rpc', { downloadId, calls, timeoutMs })
       return (await response.json()) as NodeRpcAnswer
+    },
+
+    async callLanNode(downloaderId, method, params, timeoutMs) {
+      const response = await post(hub(namespace, downloaderId), '/lan/rpc', { method, params, timeoutMs })
+      return (await response.json()) as LanNodeRpcResult
     },
 
     async assignTask(downloaderId, assignment: AgentTaskAssignment) {

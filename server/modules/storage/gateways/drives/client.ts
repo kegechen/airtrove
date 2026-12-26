@@ -41,6 +41,7 @@ export interface DriveQuota {
 export interface DriveFiles extends DriveTree {
   createFolder(parentId: string, name: string): Promise<string>
   download(file: DriveEntry): Promise<StoredFileRequest>
+  downloadRaw?(file: DriveEntry): Promise<StoredFileRequest>
   quota?(): Promise<DriveQuota | null>
   remove?(file: DriveEntry): Promise<void>
 }

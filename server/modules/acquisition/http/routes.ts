@@ -7,6 +7,7 @@ import type { AcquisitionEnv } from './env'
 import { registerIndexerRoutes } from './indexers'
 import { registerIngestAttemptRoutes } from './ingest-attempts'
 import { registerIngestDestinationRoutes } from './ingest-destinations'
+import { registerLanCacheRoutes } from './lan-cache'
 import { registerPublicLocalDownloadRoutes } from './local-downloads'
 import { registerTorrentRoutes } from './torrents'
 
@@ -29,3 +30,4 @@ export const torrentRoutes = routesOf((routes) => {
 export const downloaderRoutes = routesOf(registerDownloaderRoutes)
 export const downloadRoutes = routesOf(registerDownloadRoutes)
 export const downloadStreamRoutes = routesOf(registerDownloadStreamRoutes)
+export const lanCacheRoutes = routesOf(registerLanCacheRoutes)

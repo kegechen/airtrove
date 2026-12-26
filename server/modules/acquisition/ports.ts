@@ -576,6 +576,10 @@ export interface DownloaderHubStatus {
   agentVersion: string | null
 }
 
+export type LanNodeRpcResult =
+  | { ok: true; result: unknown }
+  | { ok: false; reason: 'offline' | 'timeout' | 'rpc-error'; message?: string }
+
 export interface DownloaderHubGateway {
   getStatus(downloaderId: string): Promise<DownloaderHubStatus>
   callNode(
@@ -584,6 +588,12 @@ export interface DownloaderHubGateway {
     calls: readonly NodeRpcCall[],
     timeoutMs?: number,
   ): Promise<NodeRpcAnswer>
+  callLanNode(
+    downloaderId: string,
+    method: 'airtrove.lanPrefetch' | 'airtrove.lanCacheStatus' | 'airtrove.lanPrefetchCancel',
+    params: readonly unknown[],
+    timeoutMs?: number,
+  ): Promise<LanNodeRpcResult>
   assignTask(downloaderId: string, assignment: AgentTaskAssignment): Promise<{ delivered: boolean; queued: boolean }>
   cancelTask(downloaderId: string, downloadId: string, reason?: string): Promise<{ delivered: boolean }>
   abortTask(downloaderId: string, downloadId: string, reason?: string): Promise<{ delivered: boolean }>

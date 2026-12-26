@@ -199,6 +199,18 @@ export function download(client: Files): NonNullable<StorageGateway['createDownl
     })
 }
 
+export function downloadRaw(client: Files): NonNullable<StorageGateway['createRawDownloadRequest']> {
+  return (config, { objectKey }) =>
+    driveCall(async () => {
+      const api = files(client, config)
+      const entry = await findFile(api, objectKey)
+      if (!entry) throw new DriveError('invalid')
+      const result = api.downloadRaw ? await api.downloadRaw(entry) : await api.download(entry)
+      checkUrl(result.url)
+      return result
+    })
+}
+
 // [spec: downloads/hash-cache/look-ups/landing-undone]
 export function removeFile(client: Files): NonNullable<StorageGateway['removeFile']> {
   return (config, file) =>

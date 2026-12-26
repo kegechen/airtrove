@@ -251,6 +251,22 @@ export class DownloaderHub {
       return Response.json({ url: await this.resolveLanPlayback(input) })
     }
 
+    if (request.method === 'POST' && url.pathname === '/lan/rpc') {
+      const { method, params, timeoutMs } = (await request.json()) as {
+        method?: unknown
+        params?: unknown[]
+        timeoutMs?: number
+      }
+      if (
+        method !== 'airtrove.lanPrefetch' &&
+        method !== 'airtrove.lanCacheStatus' &&
+        method !== 'airtrove.lanPrefetchCancel'
+      ) {
+        return new Response('Unsupported LAN RPC method', { status: 400 })
+      }
+      return Response.json(await this.callLanNode(method, Array.isArray(params) ? params : [], timeoutMs ?? 5_000))
+    }
+
     if (request.method === 'POST' && url.pathname === '/torrent/look-up') {
       const { downloadId, file } = (await request.json()) as { downloadId: string; file: TorrentLookUp }
       const { deps, env } = await this.runtime()
@@ -588,6 +604,61 @@ export class DownloaderHub {
       if (validUrl) return validUrl
     }
     return null
+  }
+
+  private lanCandidateSockets(): WebSocket[] {
+    const scored: Array<{ ws: WebSocket; lastSeenAt: string; connectedAt: string }> = []
+    for (const ws of this.openAgentSockets()) {
+      const att = ws.deserializeAttachment() as AgentSocketAttachment | null
+      if (
+        att !== null &&
+        typeof att.protocolVersion === 'number' &&
+        att.protocolVersion >= RPC_PROTOCOL_VERSION &&
+        Array.isArray(att.capabilities) &&
+        att.capabilities.includes(LAN_CAPABILITY)
+      ) {
+        scored.push({ ws, lastSeenAt: att.lastSeenAt, connectedAt: att.connectedAt })
+      }
+    }
+    scored.sort((a, b) => {
+      if (a.lastSeenAt !== b.lastSeenAt) return a.lastSeenAt > b.lastSeenAt ? -1 : 1
+      if (a.connectedAt !== b.connectedAt) return a.connectedAt > b.connectedAt ? -1 : 1
+      return 0
+    })
+    return scored.map((item) => item.ws)
+  }
+
+  private async callLanNode(
+    method: 'airtrove.lanPrefetch' | 'airtrove.lanCacheStatus' | 'airtrove.lanPrefetchCancel',
+    params: unknown[],
+    timeoutMs: number,
+  ): Promise<{ ok: true; result: unknown } | { ok: false; reason: 'offline' | 'timeout' | 'rpc-error'; message?: string }> {
+    const candidates = this.lanCandidateSockets()
+    if (candidates.length === 0) return { ok: false, reason: 'offline' }
+    const deadline = Date.now() + Math.max(500, timeoutMs)
+    let lastReason: 'offline' | 'timeout' | 'rpc-error' = 'offline'
+    for (const ws of candidates) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        lastReason = 'timeout'
+        break
+      }
+      const answer = await this.callSocket(ws, [{ method, params }], remaining)
+      if (!answer.answered) {
+        lastReason = answer.reason === 'timeout' ? 'timeout' : 'offline'
+        continue
+      }
+      const raw = answer.results[0]
+      if (Array.isArray(raw)) {
+        return { ok: true, result: raw[0] }
+      }
+      const errMsg =
+        raw && typeof raw === 'object' && typeof (raw as { message?: unknown }).message === 'string'
+          ? (raw as { message: string }).message
+          : 'Node returned an RPC error'
+      return { ok: false, reason: 'rpc-error', message: errMsg }
+    }
+    return { ok: false, reason: lastReason }
   }
 
   private readStatus(): DownloaderHubStatus {

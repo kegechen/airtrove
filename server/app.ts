@@ -25,6 +25,7 @@ import {
   downloadStreamRoutes,
   downloadUploadRoutes,
   indexerRoutes,
+  lanCacheRoutes,
   ManagedDownloaderError,
   publicDownloaderSessionRoutes,
   publicLocalDownloadRoutes,
@@ -210,6 +211,7 @@ routes.route('/', memberMetadataRoutes)
 routes.route('/', subtitleRoutes)
 routes.route('/', notificationRoutes)
 routes.route('/', downloaderRoutes)
+routes.route('/', lanCacheRoutes)
 routes.route('/', licenseRoutes)
 routes.route('/', hashCacheRoutes)
 routes.route('/', editionRoutes)

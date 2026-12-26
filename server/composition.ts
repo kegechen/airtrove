@@ -223,6 +223,7 @@ export async function resolveRuntimeEnv(env: RawEnv, requestOrigin?: string): Pr
     authSecret: runtime.authSecret,
     connectorCredentialsSecret: runtime.connectorCredentialsSecret,
     downloadResourceRefSecret: runtime.downloadResourceRefSecret,
+    lanPrefetchGrantSecret: runtime.lanPrefetchGrantSecret,
     PUBLIC_APP_ORIGIN: runtime.siteOrigin,
     siteOriginSource: runtime.siteOriginSource,
     settings: runtime.settings,

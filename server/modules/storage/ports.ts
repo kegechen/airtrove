@@ -431,6 +431,7 @@ export interface StorageGateway {
   ): Promise<Array<{ partNumber: number; etag: string }> | null>
   createDownloadLink?(config: StorageConfig, input: { objectKey: string; expiresInSeconds: number }): Promise<string>
   createDownloadRequest?(config: StorageConfig, input: { objectKey: string }): Promise<StoredFileRequest>
+  createRawDownloadRequest?(config: StorageConfig, input: { objectKey: string }): Promise<StoredFileRequest>
   listFiles(
     config: StorageConfig,
     input: { path: string; cursor: string | null; checkpoint?: string },

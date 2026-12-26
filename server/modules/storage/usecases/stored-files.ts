@@ -24,6 +24,49 @@ export const STORED_FILE_ACCESS_TTL_SECONDS = 600
 
 export type StoredFileOpening = StoredFileAccess | { kind: 'missing' } | { kind: 'unsupported'; storage: StorageKind }
 
+export interface RawDownloadTarget {
+  url: string
+  headers: Record<string, string>
+  allowedHeaderDomains: string[]
+}
+
+const HEADER_REDIRECT_DOMAINS: Partial<Record<StorageKind, string[]>> = {
+  quark: ['quark.cn'],
+  uc: ['uc.cn'],
+}
+
+export async function openRawDownloadTarget(
+  deps: StorageDeps,
+  credentialsSecret: string,
+  input: { storageId: string; objectKey: string },
+): Promise<RawDownloadTarget> {
+  const { config } = await resolveStorageConfig(deps, credentialsSecret, input.storageId)
+  const gateway = requireStorageGateway(deps, config.kind)
+  const allowedHeaderDomains = HEADER_REDIRECT_DOMAINS[config.kind] ?? []
+  if (gateway.createRawDownloadRequest) {
+    const request = await gateway.createRawDownloadRequest(config, { objectKey: input.objectKey })
+    if (request.hls) {
+      throw new ArchivedFileError('link-unsupported', 'HLS streams cannot be cached directly to a LAN node.')
+    }
+    return { url: request.url, headers: request.headers, allowedHeaderDomains }
+  }
+  if (gateway.createDownloadLink) {
+    const url = await gateway.createDownloadLink(config, {
+      objectKey: input.objectKey,
+      expiresInSeconds: PLAYBACK_LINK_TTL_SECONDS,
+    })
+    return { url, headers: {}, allowedHeaderDomains }
+  }
+  if (gateway.createDownloadRequest) {
+    const request = await gateway.createDownloadRequest(config, { objectKey: input.objectKey })
+    if (request.hls) {
+      throw new ArchivedFileError('link-unsupported', 'HLS streams cannot be cached directly to a LAN node.')
+    }
+    return { url: request.url, headers: request.headers, allowedHeaderDomains }
+  }
+  throw new ArchivedFileError('link-unsupported', 'This storage does not provide a direct download link.')
+}
+
 export async function openStoredFile(
   deps: StorageDeps,
   credentialsSecret: string,

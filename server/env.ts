@@ -31,6 +31,7 @@ export type Env = RawEnv & {
   authSecret: string
   connectorCredentialsSecret: string
   downloadResourceRefSecret: string
+  lanPrefetchGrantSecret?: string
   siteOriginSource?: 'environment' | 'setting' | 'request'
   settings: RuntimeSettings
 }

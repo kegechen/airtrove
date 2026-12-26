@@ -8,7 +8,17 @@ import { abortUpload, beginUpload, finishUpload, signPart, signParts } from './m
 import { quarkAgentId, quarkAuth, quarkRequest, quarkSession, signature } from './quark-auth'
 import { quarkWebDrive, quarkWebUpload } from './quark-uc-web'
 import { listShareFiles, transferShare } from './share'
-import { download, driveContext, type Files, listFiles, listFolders, locateUpload, probe, readQuota } from './tree'
+import {
+  download,
+  downloadRaw,
+  driveContext,
+  type Files,
+  listFiles,
+  listFolders,
+  locateUpload,
+  probe,
+  readQuota,
+} from './tree'
 import type { UploadFactory } from './upload'
 
 const session = (context: DriveContext) =>
@@ -239,6 +249,7 @@ export const quarkStorageGateway: StorageGateway = {
   listFiles: listFiles(quarkUnifiedFiles),
   locateUpload: locateUpload(quarkUnifiedFiles),
   createDownloadRequest: download(quarkUnifiedFiles),
+  createRawDownloadRequest: downloadRaw(quarkUnifiedFiles),
   createMultipartUpload: beginUpload(quarkUnifiedFiles, quarkUnifiedUpload, digests),
   presignUploadPart: signPart(grants),
   presignUploadParts: grants,

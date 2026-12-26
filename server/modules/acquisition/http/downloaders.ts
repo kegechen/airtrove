@@ -8,6 +8,7 @@ import {
   requireAdminMiddleware,
   requireMergePatch,
 } from '@server/kernel/http'
+import { ArchivedFileError, PlaybackRefusedError } from '@server/modules/storage'
 import { ADMIN_DOWNLOADER_KINDS } from '@shared/types/acquisition'
 import type { Context, Hono } from 'hono'
 import { z } from 'zod'
@@ -30,6 +31,11 @@ import {
   listDownloaders,
   updateDownloader,
 } from '../usecases/downloaders'
+import {
+  LanPrefetchGrantError,
+  LanPrefetchRateLimitError,
+  resolveLanPrefetchLink,
+} from '../usecases/lan-cache'
 import type { AcquisitionEnv } from './env'
 
 const downloaderIdParamsSchema = z.object({ downloaderId: z.string().uuid() })
@@ -68,6 +74,7 @@ const joiningNodeSchema = z.object({
 })
 
 const downloaderJoinSchema = joiningNodeSchema.extend({ joinCode: z.string().min(1) }).strict()
+const lanCacheLinkSchema = z.object({ fileId: z.string().trim().min(1), grant: z.string().trim().min(1) }).strict()
 
 const DPOP_CHALLENGE = 'DPoP algs="EdDSA"'
 
@@ -129,6 +136,48 @@ export function registerPublicDownloaderSessionRoutes(routes: Hono<AcquisitionEn
       if (typeof cfCountry === 'string' && cfCountry.trim()) headers.set('CF-IPCountry', cfCountry.trim())
     }
     return stub.fetch(new Request('https://downloader-hub.internal/session', { method: 'GET', headers }))
+  })
+
+  routes.post('/downloaders/:downloaderId/lan-cache/link', async (c) => {
+    const params = downloaderIdParamsSchema.safeParse(c.req.param())
+    if (!params.success) return problem(c, 422, 'validation-error', 'Invalid downloaderId')
+
+    const session = await nodeSession(c, params.data.downloaderId)
+    if (session instanceof Response) return session
+
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch {
+      return problem(c, 400, 'malformed-request', 'The request body is not valid JSON')
+    }
+    const parsed = lanCacheLinkSchema.safeParse(body)
+    if (!parsed.success) return problem(c, 422, 'validation-error', 'Request validation failed')
+
+    try {
+      const target = await resolveLanPrefetchLink(c.get('deps'), c.env, {
+        downloaderId: session.downloaderId,
+        fileId: parsed.data.fileId,
+        grant: parsed.data.grant,
+      })
+      c.header('Cache-Control', 'private, no-store')
+      return c.json(target)
+    } catch (error) {
+      if (error instanceof LanPrefetchGrantError) {
+        return problem(c, 403, 'invalid-lan-prefetch-grant', 'Invalid LAN prefetch grant', error.message)
+      }
+      if (error instanceof LanPrefetchRateLimitError) {
+        return problem(c, 429, 'rate-limit-exceeded', 'Too many requests', error.message)
+      }
+      if (error instanceof ArchivedFileError) {
+        const status = error.reason === 'file-not-found' ? 404 : 409
+        return problem(c, status, error.reason, 'Raw download link is unavailable', error.message)
+      }
+      if (error instanceof PlaybackRefusedError) {
+        return problem(c, 409, 'playback-refused', 'Original file download was refused by storage', error.message)
+      }
+      throw error
+    }
   })
 }
 

@@ -680,3 +680,78 @@ export interface AdminDownloadTaskLive {
 export type AdminDownloadTaskWatch =
   | { kind: 'movie'; tmdbId: number }
   | { kind: 'episode'; tmdbId: number; seasonNumber: number; episodeNumber: number }
+
+export interface LanCacheActiveItem {
+  fileId: string
+  fileName: string
+  downloadedBytes: number
+  totalBytes: number
+  speedBps: number
+}
+
+export interface LanCacheQueuedItem {
+  fileId: string
+  fileName: string
+  totalBytes: number
+}
+
+export interface LanCacheFailedItem {
+  fileId: string
+  fileName: string
+  error: string
+  failedAt: number
+}
+
+export interface LanCacheNodeStatus {
+  downloaderId: string
+  nodeName: string | null
+  online: boolean
+  lanServe: boolean
+  lanUrl: string | null
+  cacheUsedBytes: number
+  cacheMaxBytes: number
+  cachedCount: number
+  watchCount: number
+  active: LanCacheActiveItem[]
+  queued: LanCacheQueuedItem[]
+  recentFailed: LanCacheFailedItem[]
+}
+
+export interface LanCacheStatusResponse {
+  nodes: LanCacheNodeStatus[]
+}
+
+export type LanCachePrefetchRequest =
+  | {
+      fileIds: string[]
+      downloaderId?: string
+    }
+  | {
+      mediaType: 'movie' | 'series'
+      tmdbId: number
+      seasonNumber?: number
+      episodeNumber?: number
+      downloaderId?: string
+    }
+
+export interface LanCachePrefetchResponse {
+  downloaderId: string
+  nodeName: string | null
+  totalMatched: number
+  truncated: boolean
+  queued: number
+  skippedCached: number
+  skippedActive: number
+  skippedTooLarge: number
+  skippedUnsupported: number
+}
+
+export interface LanCacheCancelRequest {
+  downloaderId?: string
+  fileId?: string
+}
+
+export interface LanCacheCancelResponse {
+  canceledActive: number
+  canceledQueued: number
+}

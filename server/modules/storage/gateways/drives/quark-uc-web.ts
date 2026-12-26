@@ -27,7 +27,7 @@ import {
 } from './drive-request'
 import { abortUpload, beginUpload, finishUpload, signPart, signParts } from './multipart'
 import { listShareFiles, readShareDigests, readShareRanges, transferShare } from './share'
-import { download, type Files, listFiles, listFolders, locateUpload, probe, readQuota, removeFile } from './tree'
+import { download, downloadRaw, type Files, listFiles, listFolders, locateUpload, probe, readQuota, removeFile } from './tree'
 import type { DrivePart, UploadFactory } from './upload'
 
 const providers = {
@@ -368,6 +368,12 @@ function drive(kind: QuarkOrUC): (context: DriveContext) => PlaybackDrive {
         const { data } = checked(z.object({ data: z.tuple([link]) }), payload)
         return { url: downloadUrl(data[0].download_url, [domain]).href, headers: headers(), getOnly: true }
       },
+      async downloadRaw(file) {
+        const payload = await call('file/download', { body: { fids: [file.id] } })
+        const link = z.object({ fid: z.literal(file.id).optional(), download_url: nonempty })
+        const { data } = checked(z.object({ data: z.tuple([link]) }), payload)
+        return { url: downloadUrl(data[0].download_url, [domain]).href, headers: headers(), getOnly: true }
+      },
       async playVideo(file: DriveEntry) {
         const link = await play(file.id)
         return link ? playback(link) : null
@@ -510,6 +516,12 @@ const ucFiles: Files = (context) => {
       }
       if (!version) throw new PlaybackRefusedError()
       return version
+    },
+    async downloadRaw(file) {
+      const own = await (client.downloadRaw ? client.downloadRaw(file) : client.download(file))
+      if (file.sizeBytes === 0) return own
+      if ((await streamedSize(context, own)) === file.sizeBytes) return own
+      throw new PlaybackRefusedError()
     },
   }
 }
@@ -695,6 +707,7 @@ export const ucStorageGateway: StorageGateway = {
   listFiles: listFiles(ucWebDrive),
   locateUpload: locateUpload(ucWebDrive),
   createDownloadRequest: download(ucFiles),
+  createRawDownloadRequest: downloadRaw(ucFiles),
   createMultipartUpload: beginUpload(ucWebDrive, ucWebUpload, ucDigests),
   presignUploadPart: signPart(ucParts),
   presignUploadParts: ucParts,

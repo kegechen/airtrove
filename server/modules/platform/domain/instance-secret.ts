@@ -1,6 +1,10 @@
 export const MIN_INSTANCE_SECRET_LENGTH = 32
 
-export type DerivedSecretPurpose = 'better-auth' | 'connector-credentials' | 'download-resource-ref'
+export type DerivedSecretPurpose =
+  | 'better-auth'
+  | 'connector-credentials'
+  | 'download-resource-ref'
+  | 'lan-prefetch-grant'
 
 export function validateInstanceSecret(secret: string): void {
   if (secret.length < MIN_INSTANCE_SECRET_LENGTH) {

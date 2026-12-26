@@ -42,6 +42,7 @@ export interface InstanceSecrets {
   authSecret: string
   connectorCredentialsSecret: string
   downloadResourceRefSecret: string
+  lanPrefetchGrantSecret?: string
 }
 
 export interface ResolvedRuntime extends InstanceSecrets {
@@ -85,10 +86,11 @@ export async function resolveRuntime(
   const instanceSecret = configured.instanceSecret
   if (!instanceSecret) throw new MissingInstanceSecretError()
   validateInstanceSecret(instanceSecret)
-  const [authSecret, connectorCredentialsSecret, downloadResourceRefSecret] = await Promise.all([
+  const [authSecret, connectorCredentialsSecret, downloadResourceRefSecret, lanPrefetchGrantSecret] = await Promise.all([
     derivedSecret(instanceSecret, 'better-auth'),
     derivedSecret(instanceSecret, 'connector-credentials'),
     derivedSecret(instanceSecret, 'download-resource-ref'),
+    derivedSecret(instanceSecret, 'lan-prefetch-grant'),
   ])
   const sealer = createSecretSealer(() => connectorCredentialsSecret)
   const plain: PlainRuntimeValues = {}
@@ -102,6 +104,7 @@ export async function resolveRuntime(
     authSecret,
     connectorCredentialsSecret,
     downloadResourceRefSecret,
+    lanPrefetchGrantSecret,
     ...resolveSiteOrigin(configured.siteOrigin, plain.site_origin, requestOrigin),
     settings: toSettings(plain, trakt),
   }
