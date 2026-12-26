@@ -3,7 +3,7 @@ import { type ClientNetwork, validateLanStreamUrl } from '@server/kernel/client-
 import type { LanPlaybackResolver, LanPlaybackTargetInput } from '@server/modules/library'
 import type { Deps } from './deps'
 
-const LAN_RESOLVE_HUB_TIMEOUT_MS = 1_000
+const LAN_RESOLVE_HUB_TIMEOUT_MS = 3_000
 
 export function createLanPlaybackResolver(
   deps: Pick<Deps, 'downloadersRepo'>,

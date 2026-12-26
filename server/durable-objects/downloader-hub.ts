@@ -77,7 +77,7 @@ interface CachedLanNetwork extends NodeNetworkSnapshot {
 }
 
 const LAN_CAPABILITY = 'lan_serve'
-const LAN_RPC_TIMEOUT_MS = 800
+const LAN_RPC_TIMEOUT_MS = 2_500
 const LAN_NETWORK_CACHE_TTL_MS = 5 * 60_000
 
 type AgentInboundMessage = Extract<NodeToInstanceFrame, { type: string }>

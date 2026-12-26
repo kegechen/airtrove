@@ -202,6 +202,15 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
+	rangeHdr := strings.TrimSpace(r.Header.Get("Range"))
+	if r.Method == http.MethodGet && (rangeHdr == "" || strings.HasPrefix(rangeHdr, "bytes=0-")) {
+		s.logger.Info("serving LAN direct play stream",
+			"remote", r.RemoteAddr,
+			"localId", localID,
+			"fileName", fileName,
+			"range", rangeHdr,
+		)
+	}
 	// Never pass untrusted URL filename to ServeContent; pass empty name since Content-Type is already set.
 	http.ServeContent(w, r, "", info.ModTime(), f)
 }
