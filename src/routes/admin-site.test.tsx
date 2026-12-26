@@ -429,4 +429,63 @@ describe('Admin › Site', () => {
     await screen.findByRole('button', { name: 'Sync now' })
     expect(screen.queryByRole('button', { name: 'View certificate' })).not.toBeInTheDocument()
   })
+
+  it('displays LAN cache concurrency and retries failed prefetch items', async () => {
+    serveSettings(defaults)
+    serveEdition(pro)
+    const retried: unknown[] = []
+    server.use(
+      http.get('/api/lan-cache/status', () =>
+        HttpResponse.json({
+          nodes: [
+            {
+              downloaderId: 'dl-lan-1',
+              nodeName: 'Home Node',
+              online: true,
+              lanServe: true,
+              lanUrl: 'http://192.168.10.10:18920',
+              cacheUsedBytes: 1024,
+              cacheMaxBytes: 1024 * 1024,
+              cachedCount: 1,
+              watchCount: 0,
+              prefetchConcurrency: 8,
+              perStorageConcurrency: 4,
+              active: [],
+              queued: [],
+              recentFailed: [
+                { fileId: 'f-1', fileName: 'ep01.mp4', error: 'HTTP 403', failedAt: 100 },
+                { fileId: 'f-2', fileName: 'ep02.mp4', error: 'HTTP 500', failedAt: 101 },
+                { fileId: 'f-1', fileName: 'ep01.mp4', error: 'HTTP 403', failedAt: 99 },
+              ],
+            },
+          ],
+        }),
+      ),
+      http.post('/api/lan-cache/prefetch', async ({ request }) => {
+        retried.push(await request.json())
+        return HttpResponse.json(
+          {
+            downloaderId: 'dl-lan-1',
+            nodeName: 'Home Node',
+            totalMatched: 2,
+            truncated: false,
+            queued: 2,
+            skippedCached: 0,
+            skippedActive: 0,
+            skippedTooLarge: 0,
+            skippedUnsupported: 0,
+          },
+          { status: 202 },
+        )
+      }),
+    )
+
+    renderApp('/admin/site')
+
+    expect(await screen.findByText('8 workers (max 4/drive)')).toBeInTheDocument()
+    const retryBtn = screen.getByRole('button', { name: 'Retry failed (2)' })
+    fireEvent.click(retryBtn)
+
+    await waitFor(() => expect(retried).toEqual([{ downloaderId: 'dl-lan-1', fileIds: ['f-1', 'f-2'] }]))
+  })
 })

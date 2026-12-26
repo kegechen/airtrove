@@ -21,6 +21,7 @@ import {
   getDownloaderOrder,
   getInstanceSettings,
   getLanCacheStatus,
+  prefetchToLanCache,
   setDownloaderOrder,
   updateInstanceSettings,
 } from '@/shared/api'
@@ -881,6 +882,32 @@ function LanCacheStatusRow() {
     },
     onError: (err) => toast.error(err instanceof ApiError ? err.message : t('saveFailed')),
   })
+  const retryFailed = useMutation({
+    mutationFn: ({ downloaderId, fileIds }: { downloaderId: string; fileIds: string[] }) =>
+      prefetchToLanCache({ downloaderId, fileIds }),
+    onSuccess: (res) => {
+      if (res.queued > 0) {
+        toast.success(t('lanCachePrefetchQueued', { queued: res.queued, cached: res.skippedCached }))
+      } else if (
+        res.skippedCached > 0 &&
+        res.skippedActive === 0 &&
+        res.skippedTooLarge === 0 &&
+        res.skippedUnsupported === 0
+      ) {
+        toast.info(t('lanCachePrefetchAllCached'))
+      } else {
+        toast.info(
+          t('lanCachePrefetchSkippedSummary', {
+            active: res.skippedActive,
+            tooLarge: res.skippedTooLarge,
+            unsupported: res.skippedUnsupported,
+          }),
+        )
+      }
+      void qc.invalidateQueries({ queryKey: queryKeys.lanCacheStatus })
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : t('saveFailed')),
+  })
   const nodes = statusQuery.data?.nodes ?? []
   const hasRunning = nodes.some((node) => node.active.length > 0 || node.queued.length > 0)
 
@@ -929,18 +956,30 @@ function LanCacheStatusRow() {
                 </div>
                 {node.lanServe ? (
                   <div className="mt-1.5 space-y-1.5 text-ink-2">
-                    <p className="tabular-nums">
-                      {node.cacheMaxBytes > 0
-                        ? t('lanCacheSummary', {
-                            count: node.cachedCount,
-                            used: formatBytes(node.cacheUsedBytes),
-                            max: formatBytes(node.cacheMaxBytes),
-                          })
-                        : t('lanCacheSummaryUnlimited', {
-                            count: node.cachedCount,
-                            used: formatBytes(node.cacheUsedBytes),
-                          })}
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="tabular-nums">
+                        {node.cacheMaxBytes > 0
+                          ? t('lanCacheSummary', {
+                              count: node.cachedCount,
+                              used: formatBytes(node.cacheUsedBytes),
+                              max: formatBytes(node.cacheMaxBytes),
+                            })
+                          : t('lanCacheSummaryUnlimited', {
+                              count: node.cachedCount,
+                              used: formatBytes(node.cacheUsedBytes),
+                            })}
+                      </p>
+                      {node.prefetchConcurrency && node.prefetchConcurrency > 0 ? (
+                        <span className="text-[12px] text-ink-3 tabular-nums">
+                          {node.perStorageConcurrency && node.perStorageConcurrency > 0
+                            ? t('lanCacheConcurrency', {
+                                workers: node.prefetchConcurrency,
+                                perStorage: node.perStorageConcurrency,
+                              })
+                            : t('lanCacheConcurrencyOnly', { workers: node.prefetchConcurrency })}
+                        </span>
+                      ) : null}
+                    </div>
                     {node.active.map((item) => {
                       const pct =
                         item.totalBytes > 0 ? Math.min(100, Math.round((item.downloadedBytes / item.totalBytes) * 100)) : 0
@@ -961,11 +1000,40 @@ function LanCacheStatusRow() {
                     {node.queued.length > 0 ? (
                       <p className="text-[12px] text-ink-3">{t('lanCacheQueuedCount', { count: node.queued.length })}</p>
                     ) : null}
-                    {node.recentFailed.length > 0 ? (
-                      <p className="text-[12px] text-danger">
-                        {t('lanCacheFailedTitle')}: {node.recentFailed[0].fileName} — {node.recentFailed[0].error}
-                      </p>
-                    ) : null}
+                    {node.recentFailed.length > 0 ? (() => {
+                      const retryIds = [...new Set(node.recentFailed.map((f) => f.fileId.trim()).filter(Boolean))]
+                      const visibleFailures = node.recentFailed.slice(0, 5)
+                      const extraFailures = node.recentFailed.length - visibleFailures.length
+                      return (
+                        <div className="space-y-1.5 rounded-lg border border-danger/25 bg-danger/5 px-2.5 py-2 text-[12px]">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-medium text-danger">
+                              {t('lanCacheFailedTitle')} ({node.recentFailed.length})
+                            </span>
+                            {retryIds.length > 0 ? (
+                              <button
+                                type="button"
+                                className={adminButtonClass}
+                                disabled={retryFailed.isPending}
+                                onClick={() => retryFailed.mutate({ downloaderId: node.downloaderId, fileIds: retryIds })}
+                              >
+                                {t('lanCacheRetryFailed', { count: retryIds.length })}
+                              </button>
+                            ) : null}
+                          </div>
+                          <ul className="space-y-0.5 text-danger/90">
+                            {visibleFailures.map((fail) => (
+                              <li key={`${fail.fileId}-${fail.failedAt}-${fail.error}`} className="truncate">
+                                {fail.fileName} — {fail.error}
+                              </li>
+                            ))}
+                          </ul>
+                          {extraFailures > 0 ? (
+                            <p className="text-ink-3">{t('lanCacheFailedMore', { count: extraFailures })}</p>
+                          ) : null}
+                        </div>
+                      )
+                    })() : null}
                   </div>
                 ) : null}
               </div>

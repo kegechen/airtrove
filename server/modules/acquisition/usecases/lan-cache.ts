@@ -203,6 +203,8 @@ export async function getLanCacheStatus(
         }
       }
       const data = rpc.result as Record<string, unknown>
+      const prefetchConcurrency = toNonNegInt(data.prefetchConcurrency)
+      const perStorageConcurrency = toNonNegInt(data.perStorageConcurrency)
       return {
         downloaderId: record.id,
         nodeName: record.description ?? null,
@@ -213,6 +215,8 @@ export async function getLanCacheStatus(
         cacheMaxBytes: toNonNegInt(data.cacheMaxBytes),
         cachedCount: toNonNegInt(data.cachedCount),
         watchCount: toNonNegInt(data.watchCount),
+        ...(prefetchConcurrency > 0 ? { prefetchConcurrency } : {}),
+        ...(perStorageConcurrency > 0 ? { perStorageConcurrency } : {}),
         active: Array.isArray(data.active) ? (data.active as LanCacheNodeStatus['active']) : [],
         queued: Array.isArray(data.queued) ? (data.queued as LanCacheNodeStatus['queued']) : [],
         recentFailed: Array.isArray(data.recentFailed) ? (data.recentFailed as LanCacheNodeStatus['recentFailed']) : [],

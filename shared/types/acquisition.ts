@@ -712,6 +712,8 @@ export interface LanCacheNodeStatus {
   cacheMaxBytes: number
   cachedCount: number
   watchCount: number
+  prefetchConcurrency?: number
+  perStorageConcurrency?: number
   active: LanCacheActiveItem[]
   queued: LanCacheQueuedItem[]
   recentFailed: LanCacheFailedItem[]
