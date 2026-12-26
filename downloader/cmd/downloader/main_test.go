@@ -41,6 +41,14 @@ var allDownloaderEnvKeys = []string{
 	"AUTO_UPDATE",
 	"UPDATE_CHANNEL",
 	"UPDATE_CHECK_INTERVAL",
+	"LAN_SERVE",
+	"LAN_LISTEN",
+	"LAN_URL",
+	"LAN_IP_ATTEST_URL",
+	"LAN_CACHE_DIR",
+	"LAN_CACHE_MAX_GB",
+	"LAN_CACHE_CONCURRENCY",
+	"LAN_WATCH_DIRS",
 }
 
 func setEnv(t *testing.T, values map[string]string) {
@@ -67,6 +75,35 @@ func TestParseNodeConfigDefaults(t *testing.T) {
 	// [spec: downloads/tasks/progress/quiet-progress]
 	if cfg.ProgressInterval != 10*time.Second {
 		t.Fatalf("default progress interval = %s, want 10s", cfg.ProgressInterval)
+	}
+	if cfg.LanCacheConcurrency != 2 {
+		t.Fatalf("default lan cache concurrency = %d, want 2", cfg.LanCacheConcurrency)
+	}
+}
+
+func TestParseNodeConfigLanCacheConcurrency(t *testing.T) {
+	setEnv(t, map[string]string{"LAN_CACHE_CONCURRENCY": "8"})
+	cfg, err := parseNodeConfig(nil)
+	if err != nil {
+		t.Fatalf("from env: %v", err)
+	}
+	if cfg.LanCacheConcurrency != 8 {
+		t.Fatalf("LanCacheConcurrency = %d, want 8", cfg.LanCacheConcurrency)
+	}
+
+	cfg, err = parseNodeConfig([]string{"--lan-cache-concurrency", "6"})
+	if err != nil {
+		t.Fatalf("from flag: %v", err)
+	}
+	if cfg.LanCacheConcurrency != 6 {
+		t.Fatalf("flag override LanCacheConcurrency = %d, want 6", cfg.LanCacheConcurrency)
+	}
+
+	for _, bad := range []string{"0", "-1", "17"} {
+		setEnv(t, map[string]string{"LAN_CACHE_CONCURRENCY": bad})
+		if _, err := parseNodeConfig(nil); err == nil {
+			t.Fatalf("expected error for LAN_CACHE_CONCURRENCY=%s", bad)
+		}
 	}
 }
 

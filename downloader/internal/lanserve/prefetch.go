@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +23,6 @@ import (
 )
 
 const (
-	defaultPrefetchWorkers  = 2
 	maxPrefetchQueue        = 500
 	maxRecentFailures       = 20
 	defaultIdleReadTimeout  = 60 * time.Second
@@ -39,12 +39,12 @@ type SessionAuth struct {
 }
 
 type PrefetchItemInput struct {
-	FileID     string `json:"fileId"`
-	StorageID  string `json:"storageId"`
-	ObjectKey  string `json:"objectKey"`
-	FileName   string `json:"fileName"`
-	SizeBytes  int64  `json:"sizeBytes"`
-	Grant      string `json:"grant"`
+	FileID    string `json:"fileId"`
+	StorageID string `json:"storageId"`
+	ObjectKey string `json:"objectKey"`
+	FileName  string `json:"fileName"`
+	SizeBytes int64  `json:"sizeBytes"`
+	Grant     string `json:"grant"`
 }
 
 type PrefetchRequest struct {
@@ -129,7 +129,8 @@ type activePrefetch struct {
 }
 
 type prefetchManager struct {
-	srv *Server
+	srv     *Server
+	workers int
 
 	mu            sync.Mutex
 	sessions      map[string]SessionAuth
@@ -147,12 +148,19 @@ type prefetchManager struct {
 }
 
 func newPrefetchManager(srv *Server) *prefetchManager {
+	workers := srv.cfg.PrefetchConcurrency
+	if workers <= 0 {
+		workers = DefaultPrefetchConcurrency
+	} else if workers > MaxPrefetchConcurrency {
+		workers = MaxPrefetchConcurrency
+	}
 	pm := &prefetchManager{
 		srv:          srv,
+		workers:      workers,
 		sessions:     make(map[string]SessionAuth),
 		active:       make(map[string]*activePrefetch),
 		protectedIDs: make(map[string]struct{}),
-		notify:       make(chan struct{}, 1),
+		notify:       make(chan struct{}, workers),
 		linkClient:   &http.Client{Timeout: 20 * time.Second},
 		idleTimeout:  defaultIdleReadTimeout,
 		minDiskFree:  defaultMinDiskFreeBytes,
@@ -167,7 +175,8 @@ func (pm *prefetchManager) buildCDNClient() *http.Client {
 		Proxy:                 nil, // Direct broadband download, bypassing system proxy.
 		ResponseHeaderTimeout: 30 * time.Second,
 		IdleConnTimeout:       60 * time.Second,
-		MaxIdleConnsPerHost:   4,
+		MaxIdleConns:          max(pm.workers*2, 16),
+		MaxIdleConnsPerHost:   max(pm.workers, 4),
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if pm.allowLoopback {
 				return dialer.DialContext(ctx, network, addr)
@@ -301,7 +310,7 @@ func (s *Server) EnqueuePrefetch(sub string, req PrefetchRequest) PrefetchRespon
 		resp.Queued++
 	}
 	if resp.Queued > 0 {
-		pm.signalLocked()
+		pm.signalNLocked(resp.Queued)
 	}
 	return resp
 }
@@ -375,6 +384,13 @@ func (s *Server) CacheStatus() CacheStatusResponse {
 	copy(failed, pm.recentFailed)
 	pm.mu.Unlock()
 
+	sort.Slice(active, func(i, j int) bool {
+		if active[i].FileName != active[j].FileName {
+			return active[i].FileName < active[j].FileName
+		}
+		return active[i].FileID < active[j].FileID
+	})
+
 	return CacheStatusResponse{
 		LanURL:         s.lanBaseURL,
 		CacheUsedBytes: used,
@@ -394,8 +410,19 @@ func (pm *prefetchManager) signalLocked() {
 	}
 }
 
+func (pm *prefetchManager) signalNLocked(n int) {
+	limit := min(n, pm.workers)
+	for i := 0; i < limit; i++ {
+		select {
+		case pm.notify <- struct{}{}:
+		default:
+			return
+		}
+	}
+}
+
 func (pm *prefetchManager) startWorkers(ctx context.Context) {
-	for i := 0; i < defaultPrefetchWorkers; i++ {
+	for i := 0; i < pm.workers; i++ {
 		pm.wg.Add(1)
 		go func() {
 			defer pm.wg.Done()
@@ -406,6 +433,7 @@ func (pm *prefetchManager) startWorkers(ctx context.Context) {
 
 func (pm *prefetchManager) waitWorkers() {
 	pm.wg.Wait()
+	pm.cdnClient.CloseIdleConnections()
 	pm.srv.cleanPrefetchTemps()
 }
 
@@ -413,6 +441,9 @@ func (pm *prefetchManager) workerLoop(ctx context.Context) {
 	for {
 		jobCtx, job, act, ok := pm.popNext(ctx)
 		if !ok {
+			if ctx.Err() != nil {
+				return
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -440,6 +471,9 @@ func (pm *prefetchManager) popNext(parent context.Context) (context.Context, pre
 		cancel:        cancel,
 	}
 	pm.active[job.LocalID] = act
+	if len(pm.queued) > 0 {
+		pm.signalLocked()
+	}
 	return jobCtx, job, act, true
 }
 

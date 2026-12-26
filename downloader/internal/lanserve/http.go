@@ -66,6 +66,7 @@ func (s *Server) Run(ctx context.Context) error {
 		"listen", ln.Addr().String(),
 		"lanUrl", s.lanBaseURL,
 		"cacheDir", s.cacheRoot,
+		"prefetchConcurrency", s.prefetch.workers,
 		"watchDirs", len(s.watchRoots),
 	)
 

@@ -3,12 +3,14 @@ package lanserve
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -162,5 +164,115 @@ func TestPublicIPFilterAndDeriveLinkURL(t *testing.T) {
 	got, err := DeriveLanLinkURL("wss://vplay.example/api/downloaders/dl-1/session", "dl-1")
 	if err != nil || got != "https://vplay.example/api/downloaders/dl-1/lan-cache/link" {
 		t.Fatalf("unexpected derived link URL: %q err=%v", got, err)
+	}
+}
+
+func TestPrefetchConcurrencyRunsInParallel(t *testing.T) {
+	const workers = 8
+	cacheDir := t.TempDir()
+	srv, err := New(Config{
+		LanURL:              "http://192.168.10.10:18920",
+		CacheDir:            cacheDir,
+		CacheMaxBytes:       10 * 1024 * 1024,
+		PrefetchConcurrency: workers,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.prefetch.allowLoopback = true
+	srv.prefetch.minDiskFree = 0
+	srv.prefetch.cdnClient = srv.prefetch.buildCDNClient()
+
+	payload := []byte("0123456789abcdef")
+	var arrived atomic.Int32
+	allArrived := make(chan struct{})
+	release := make(chan struct{})
+	var closeArrived, closeRelease sync.Once
+	unlock := func() { closeRelease.Do(func() { close(release) }) }
+	defer unlock()
+
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if arrived.Add(1) == workers {
+			closeArrived.Do(func() { close(allArrived) })
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer cdnSrv.Close()
+
+	linkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(prefetchLinkResponse{
+			URL:       cdnSrv.URL + "/ep.mp4",
+			SizeBytes: int64(len(payload)),
+		})
+	}))
+	defer linkSrv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv.prefetch.startWorkers(ctx)
+	defer func() {
+		cancel()
+		srv.prefetch.waitWorkers()
+	}()
+
+	srv.RegisterSession("dl-1:key-1", SessionAuth{
+		LinkURL: linkSrv.URL,
+		SignPOST: func(string) (http.Header, error) {
+			return http.Header{"DPoP": []string{"proof"}}, nil
+		},
+	})
+
+	items := make([]PrefetchItemInput, 0, workers)
+	// Enqueue in reverse filename order to verify CacheStatus sorts active items deterministically.
+	for i := workers; i >= 1; i-- {
+		items = append(items, PrefetchItemInput{
+			FileID:    fmt.Sprintf("f-%02d", i),
+			StorageID: "st-q",
+			ObjectKey: fmt.Sprintf("Show/ep%02d.mp4", i),
+			FileName:  fmt.Sprintf("ep%02d.mp4", i),
+			SizeBytes: int64(len(payload)),
+			Grant:     fmt.Sprintf("g-%d", i),
+		})
+	}
+	enq := srv.EnqueuePrefetch("dl-1:key-1", PrefetchRequest{Items: items})
+	if enq.Queued != workers {
+		t.Fatalf("expected %d queued, got %+v", workers, enq)
+	}
+
+	select {
+	case <-allArrived:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected all %d workers to run concurrently, only %d arrived", workers, arrived.Load())
+	}
+
+	stActive := srv.CacheStatus()
+	if len(stActive.Active) != workers {
+		t.Fatalf("expected %d active items, got %d", workers, len(stActive.Active))
+	}
+	for i := 1; i < len(stActive.Active); i++ {
+		if stActive.Active[i-1].FileName > stActive.Active[i].FileName {
+			t.Fatalf("expected active items sorted by FileName, got %+v", stActive.Active)
+		}
+	}
+	unlock()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st := srv.CacheStatus()
+		if st.CachedCount == workers && len(st.Active) == 0 && len(st.Queued) == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	st := srv.CacheStatus()
+	if st.CachedCount != workers || st.CacheUsedBytes != int64(workers*len(payload)) {
+		t.Fatalf("expected %d cached files, got %+v", workers, st)
 	}
 }
