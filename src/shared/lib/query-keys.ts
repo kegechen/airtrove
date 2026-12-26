@@ -44,6 +44,7 @@ export const queryKeys = {
   onboarding: ['onboarding'] as const,
   instanceVersion: ['instance-version'] as const,
   instanceSettings: ['instance-settings'] as const,
+  lanCacheStatus: ['lan-cache', 'status'] as const,
   storages: ['storages'] as const,
   storageRouting: ['storages', 'routing'] as const,
   cookieCloud: ['storages', 'cookie-cloud'] as const,

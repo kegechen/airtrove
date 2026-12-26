@@ -11,16 +11,19 @@ import {
   Download,
   Ellipsis,
   Globe,
+  HardDriveDownload,
   ListPlus,
   Play,
   Search,
   Star,
   Video,
 } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
 import type { ComponentProps, ReactNode } from 'react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
+import { toast } from 'sonner'
 import { GlobalSearchTrigger } from '@/app/app-shell/global-search'
 import { TopbarActions } from '@/app/app-shell/topbar-actions'
 import { getTmdbLanguage } from '@/app/i18n'
@@ -34,6 +37,7 @@ import { PlaySplit } from '@/features/title/play-split'
 import { Poster, Rail } from '@/features/title/poster'
 import { mediaResource, SaveMarkIcon, SaveMarkMenu, saveMarkLabel } from '@/features/title/save-mark'
 import { getPrimaryTrailer, VideoPlayerDialog } from '@/features/title/trailer-dialog'
+import { ApiError, prefetchToLanCache } from '@/shared/api'
 import { useTitleAvailability } from '@/shared/lib/hooks/use-availability-queries'
 import { useMediaDetails, useMediaExtras } from '@/shared/lib/hooks/use-media-queries'
 import { usePlayback } from '@/shared/lib/hooks/use-playback-queries'
@@ -41,6 +45,7 @@ import { desktopContext } from '@/shared/lib/jellyfin-desktop'
 import { routeMediaPreview } from '@/shared/lib/media-preview'
 import { openExternal } from '@/shared/lib/open-external'
 import { techLabel } from '@/shared/lib/playability'
+import { queryKeys } from '@/shared/lib/query-keys'
 import { getMediaReleaseSearchContext } from '@/shared/lib/release-search-context'
 import {
   canPlayInBrowser,
@@ -523,8 +528,43 @@ export function MoreMenu({
   const { t } = useTranslation()
   const { isAdmin } = useAuth()
   const [searching, setSearching] = useState(false)
+  const qc = useQueryClient()
   const [addingToPlaylist, setAddingToPlaylist] = useState(false)
   const [filmMatchOpen, setFilmMatchOpen] = useState(false)
+  const [cachingLan, setCachingLan] = useState(false)
+
+  const handleLanCache = async (targetSeason?: number) => {
+    if (cachingLan) return
+    setCachingLan(true)
+    try {
+      const res = await prefetchToLanCache({
+        mediaType: media.kind === 'tv' ? 'series' : 'movie',
+        tmdbId: media.id,
+        ...(targetSeason !== undefined ? { seasonNumber: targetSeason } : {}),
+      })
+      void qc.invalidateQueries({ queryKey: queryKeys.lanCacheStatus })
+      if (res.queued > 0) {
+        toast.success(t('lanCachePrefetchQueued', { queued: res.queued, cached: res.skippedCached }))
+      } else if (res.skippedCached > 0 && res.skippedActive === 0 && res.skippedTooLarge === 0 && res.skippedUnsupported === 0) {
+        toast.info(t('lanCachePrefetchAllCached'))
+      } else {
+        toast.info(
+          t('lanCachePrefetchSkippedSummary', {
+            active: res.skippedActive,
+            tooLarge: res.skippedTooLarge,
+            unsupported: res.skippedUnsupported,
+          }),
+        )
+      }
+      if (res.truncated) {
+        toast.info(t('lanCachePrefetchTruncated'))
+      }
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : t('requestFailed'))
+    } finally {
+      setCachingLan(false)
+    }
+  }
   const tmdbUrl = `https://www.themoviedb.org/${media.kind}/${media.id}`
   const imdbUrl = media.ids.imdb ? `https://www.imdb.com/title/${media.ids.imdb}/` : null
 
@@ -611,6 +651,39 @@ export function MoreMenu({
                   <Search strokeWidth={1.8} />
                   {t('searchReleases')}
                 </DropdownMenuItem>
+                {inLibrary ? (
+                  media.kind === 'tv' ? (
+                    <>
+                      {seasonNumber !== undefined ? (
+                        <DropdownMenuItem
+                          className="gap-2.5 rounded-lg px-2.5 py-2 text-[14px]"
+                          disabled={cachingLan}
+                          onClick={() => void handleLanCache(seasonNumber)}
+                        >
+                          <HardDriveDownload strokeWidth={1.8} />
+                          {t('lanCachePrefetchSeason', { season: seasonNumber })}
+                        </DropdownMenuItem>
+                      ) : null}
+                      <DropdownMenuItem
+                        className="gap-2.5 rounded-lg px-2.5 py-2 text-[14px]"
+                        disabled={cachingLan}
+                        onClick={() => void handleLanCache(undefined)}
+                      >
+                        <HardDriveDownload strokeWidth={1.8} />
+                        {t('lanCachePrefetchSeries')}
+                      </DropdownMenuItem>
+                    </>
+                  ) : (
+                    <DropdownMenuItem
+                      className="gap-2.5 rounded-lg px-2.5 py-2 text-[14px]"
+                      disabled={cachingLan}
+                      onClick={() => void handleLanCache(undefined)}
+                    >
+                      <HardDriveDownload strokeWidth={1.8} />
+                      {t('lanCachePrefetchAction')}
+                    </DropdownMenuItem>
+                  )
+                ) : null}
               </DropdownMenuGroup>
             </>
           ) : null}

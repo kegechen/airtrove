@@ -17,14 +17,16 @@ import { useEdition } from '@/features/license/pro-gate'
 import { dateLocale } from '@/features/requests/request-status'
 import {
   ApiError,
+  cancelLanCachePrefetch,
   getDownloaderOrder,
   getInstanceSettings,
+  getLanCacheStatus,
   setDownloaderOrder,
   updateInstanceSettings,
 } from '@/shared/api'
 import { useInstanceVersion } from '@/shared/lib/hooks/use-instance-version'
 import { queryKeys } from '@/shared/lib/query-keys'
-import { cn } from '@/shared/lib/utils'
+import { cn, formatBytes } from '@/shared/lib/utils'
 import { Input } from '@/shared/ui/input'
 
 export function AdminSitePage() {
@@ -855,7 +857,123 @@ function LanDirectPlayRow({ settings }: { settings: InstanceSettings }) {
           }
         />
       ) : null}
+      <LanCacheStatusRow />
     </>
+  )
+}
+
+function LanCacheStatusRow() {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const statusQuery = useQuery({
+    queryKey: queryKeys.lanCacheStatus,
+    queryFn: getLanCacheStatus,
+    refetchInterval: (query) => {
+      const nodes = query.state.data?.nodes ?? []
+      return nodes.some((node) => node.active.length > 0 || node.queued.length > 0) ? 3000 : false
+    },
+  })
+  const cancel = useMutation({
+    mutationFn: (downloaderId?: string) => cancelLanCachePrefetch(downloaderId ? { downloaderId } : {}),
+    onSuccess: (res) => {
+      toast.success(t('lanCacheCanceledToast', { active: res.canceledActive, queued: res.canceledQueued }))
+      void qc.invalidateQueries({ queryKey: queryKeys.lanCacheStatus })
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : t('saveFailed')),
+  })
+  const nodes = statusQuery.data?.nodes ?? []
+  const hasRunning = nodes.some((node) => node.active.length > 0 || node.queued.length > 0)
+
+  return (
+    <SettingRow
+      title={t('lanCacheTitle')}
+      description={t('lanCacheHint')}
+      action={
+        <div className="flex items-center gap-2">
+          {hasRunning ? (
+            <button
+              type="button"
+              className={adminButtonClass}
+              disabled={cancel.isPending}
+              onClick={() => cancel.mutate(undefined)}
+            >
+              {t('lanCacheCancelAll')}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={adminButtonClass}
+            disabled={statusQuery.isFetching}
+            onClick={() => void statusQuery.refetch()}
+          >
+            {t('lanCacheRefresh')}
+          </button>
+        </div>
+      }
+      form={
+        statusQuery.isLoading ? (
+          <p className="text-[13px] text-ink-3">{t('loading')}</p>
+        ) : statusQuery.isError ? (
+          <p className="text-[13px] text-danger">{t('lanCacheLoadError')}</p>
+        ) : nodes.length === 0 ? (
+          <p className="text-[13px] text-ink-3">{t('lanCacheEmpty')}</p>
+        ) : (
+          <div className="space-y-2.5">
+            {nodes.map((node) => (
+              <div key={node.downloaderId} className="rounded-xl border border-line bg-ground/60 px-3.5 py-2.5 text-[13px]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-ink">{node.nodeName || node.downloaderId.slice(0, 8)}</span>
+                  <DotLabel tone={node.lanServe ? 'ok' : 'off'}>
+                    {node.lanServe ? node.lanUrl || t('lanDirectPlayOn') : t('lanCacheOffline')}
+                  </DotLabel>
+                </div>
+                {node.lanServe ? (
+                  <div className="mt-1.5 space-y-1.5 text-ink-2">
+                    <p className="tabular-nums">
+                      {node.cacheMaxBytes > 0
+                        ? t('lanCacheSummary', {
+                            count: node.cachedCount,
+                            used: formatBytes(node.cacheUsedBytes),
+                            max: formatBytes(node.cacheMaxBytes),
+                          })
+                        : t('lanCacheSummaryUnlimited', {
+                            count: node.cachedCount,
+                            used: formatBytes(node.cacheUsedBytes),
+                          })}
+                    </p>
+                    {node.active.map((item) => {
+                      const pct =
+                        item.totalBytes > 0 ? Math.min(100, Math.round((item.downloadedBytes / item.totalBytes) * 100)) : 0
+                      return (
+                        <div key={item.fileId} className="space-y-1 rounded-lg bg-ground-raise px-2.5 py-1.5">
+                          <div className="flex items-center justify-between gap-2 text-[12px]">
+                            <span className="truncate font-medium text-ink">{item.fileName}</span>
+                            <span className="shrink-0 text-ink-3 tabular-nums">
+                              {pct}%{item.speedBps > 0 ? ` · ${formatBytes(item.speedBps)}/s` : ''}
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-line">
+                            <div className="h-full bg-accent transition-all" style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      )
+                    })}
+                    {node.queued.length > 0 ? (
+                      <p className="text-[12px] text-ink-3">{t('lanCacheQueuedCount', { count: node.queued.length })}</p>
+                    ) : null}
+                    {node.recentFailed.length > 0 ? (
+                      <p className="text-[12px] text-danger">
+                        {t('lanCacheFailedTitle')}: {node.recentFailed[0].fileName} — {node.recentFailed[0].error}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )
+      }
+    />
   )
 }
 
