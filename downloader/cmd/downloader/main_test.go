@@ -48,6 +48,7 @@ var allDownloaderEnvKeys = []string{
 	"LAN_CACHE_DIR",
 	"LAN_CACHE_MAX_GB",
 	"LAN_CACHE_CONCURRENCY",
+	"LAN_CACHE_PER_STORAGE_CONCURRENCY",
 	"LAN_WATCH_DIRS",
 }
 
@@ -79,30 +80,40 @@ func TestParseNodeConfigDefaults(t *testing.T) {
 	if cfg.LanCacheConcurrency != 2 {
 		t.Fatalf("default lan cache concurrency = %d, want 2", cfg.LanCacheConcurrency)
 	}
+	if cfg.LanCachePerStorageConcurrency != 4 {
+		t.Fatalf("default lan cache per-storage concurrency = %d, want 4", cfg.LanCachePerStorageConcurrency)
+	}
 }
 
 func TestParseNodeConfigLanCacheConcurrency(t *testing.T) {
-	setEnv(t, map[string]string{"LAN_CACHE_CONCURRENCY": "8"})
+	setEnv(t, map[string]string{
+		"LAN_CACHE_CONCURRENCY":             "8",
+		"LAN_CACHE_PER_STORAGE_CONCURRENCY": "5",
+	})
 	cfg, err := parseNodeConfig(nil)
 	if err != nil {
 		t.Fatalf("from env: %v", err)
 	}
-	if cfg.LanCacheConcurrency != 8 {
-		t.Fatalf("LanCacheConcurrency = %d, want 8", cfg.LanCacheConcurrency)
+	if cfg.LanCacheConcurrency != 8 || cfg.LanCachePerStorageConcurrency != 5 {
+		t.Fatalf("from env concurrency = %d/%d, want 8/5", cfg.LanCacheConcurrency, cfg.LanCachePerStorageConcurrency)
 	}
 
-	cfg, err = parseNodeConfig([]string{"--lan-cache-concurrency", "6"})
+	cfg, err = parseNodeConfig([]string{"--lan-cache-concurrency", "6", "--lan-cache-per-storage-concurrency", "3"})
 	if err != nil {
 		t.Fatalf("from flag: %v", err)
 	}
-	if cfg.LanCacheConcurrency != 6 {
-		t.Fatalf("flag override LanCacheConcurrency = %d, want 6", cfg.LanCacheConcurrency)
+	if cfg.LanCacheConcurrency != 6 || cfg.LanCachePerStorageConcurrency != 3 {
+		t.Fatalf("flag override concurrency = %d/%d, want 6/3", cfg.LanCacheConcurrency, cfg.LanCachePerStorageConcurrency)
 	}
 
 	for _, bad := range []string{"0", "-1", "17"} {
 		setEnv(t, map[string]string{"LAN_CACHE_CONCURRENCY": bad})
 		if _, err := parseNodeConfig(nil); err == nil {
 			t.Fatalf("expected error for LAN_CACHE_CONCURRENCY=%s", bad)
+		}
+		setEnv(t, map[string]string{"LAN_CACHE_PER_STORAGE_CONCURRENCY": bad})
+		if _, err := parseNodeConfig(nil); err == nil {
+			t.Fatalf("expected error for LAN_CACHE_PER_STORAGE_CONCURRENCY=%s", bad)
 		}
 	}
 }

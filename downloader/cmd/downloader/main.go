@@ -140,6 +140,7 @@ func newRootCmd() *cobra.Command {
 	f.String("lan-cache-dir", "", "local directory for retained downloaded files (default: <download-dir>/lan-cache) [LAN_CACHE_DIR]")
 	f.Int64("lan-cache-max-gb", 200, "maximum retained LAN cache size in GiB (0: unlimited) [LAN_CACHE_MAX_GB]")
 	f.Int("lan-cache-concurrency", lanserve.DefaultPrefetchConcurrency, "concurrent LAN cache prefetch workers (1-16) [LAN_CACHE_CONCURRENCY]")
+	f.Int("lan-cache-per-storage-concurrency", lanserve.DefaultPrefetchPerStorageLimit, "max concurrent LAN cache prefetch workers per storage (1-16) [LAN_CACHE_PER_STORAGE_CONCURRENCY]")
 	f.String("lan-watch-dirs", "", "comma-separated read-only local media directories to serve on LAN [LAN_WATCH_DIRS]")
 
 	_ = v.BindPFlags(pf)
@@ -262,14 +263,15 @@ type nodeConfig struct {
 	UpdateChannel       string
 	UpdateCheckInterval time.Duration
 
-	LanServe            bool
-	LanListen           string
-	LanURL              string
-	LanIPAttestURL      string
-	LanCacheDir         string
-	LanCacheMaxGB       int64
-	LanCacheConcurrency int
-	LanWatchDirs        []string
+	LanServe                      bool
+	LanListen                     string
+	LanURL                        string
+	LanIPAttestURL                string
+	LanCacheDir                   string
+	LanCacheMaxGB                 int64
+	LanCacheConcurrency           int
+	LanCachePerStorageConcurrency int
+	LanWatchDirs                  []string
 
 	tuneSessions func(*sessions.Config)
 	tuneCloud    func(*cloud.Config)
@@ -344,6 +346,13 @@ func loadNodeConfig(cmd *cobra.Command, v *viper.Viper) (nodeConfig, error) {
 	if lanCacheConcurrency > lanserve.MaxPrefetchConcurrency {
 		return nodeConfig{}, fmt.Errorf("LAN_CACHE_CONCURRENCY must be at most %d", lanserve.MaxPrefetchConcurrency)
 	}
+	lanCachePerStorageConcurrency, err := readPositiveInt(cmd, v, "lan-cache-per-storage-concurrency", "LAN_CACHE_PER_STORAGE_CONCURRENCY", lanserve.DefaultPrefetchPerStorageLimit)
+	if err != nil {
+		return nodeConfig{}, err
+	}
+	if lanCachePerStorageConcurrency > lanserve.MaxPrefetchConcurrency {
+		return nodeConfig{}, fmt.Errorf("LAN_CACHE_PER_STORAGE_CONCURRENCY must be at most %d", lanserve.MaxPrefetchConcurrency)
+	}
 	var lanWatchDirs []string
 	if rawDirs := strings.TrimSpace(v.GetString("lan-watch-dirs")); rawDirs != "" {
 		for _, part := range strings.Split(rawDirs, ",") {
@@ -359,29 +368,30 @@ func loadNodeConfig(cmd *cobra.Command, v *viper.Viper) (nodeConfig, error) {
 	}
 
 	cfg := nodeConfig{
-		StateDir:            valueOr(v.GetString("state-dir"), defaultStateDir),
-		DownloadDir:         downloadDir,
-		LogLevel:            level,
-		NodeName:            strings.TrimSpace(v.GetString("node-name")),
-		ListenPort:          listenPort,
-		MaxConcurrentTasks:  maxConcurrentTasks,
-		UploadConcurrency:   uploadConcurrency,
-		PartSizeBytes:       partSizeBytes,
-		ProgressInterval:    progressInterval,
-		PingInterval:        pingInterval,
-		Seed:                engine.SeedPolicy{Ratio: seedRatio, Time: seedTime},
-		TorrentStall:        engine.StallLimits{Metadata: metadataStall, Progress: progressStall},
-		AutoUpdate:          v.GetBool("auto-update"),
-		UpdateChannel:       updateChannel,
-		UpdateCheckInterval: updateCheckInterval,
-		LanServe:            v.GetBool("lan-serve"),
-		LanListen:           valueOr(v.GetString("lan-listen"), lanserve.DefaultListenAddr),
-		LanURL:              strings.TrimSpace(v.GetString("lan-url")),
-		LanIPAttestURL:      strings.TrimSpace(v.GetString("lan-ip-attest-url")),
-		LanCacheDir:         lanCacheDir,
-		LanCacheMaxGB:       lanCacheMaxGB,
-		LanCacheConcurrency: lanCacheConcurrency,
-		LanWatchDirs:        lanWatchDirs,
+		StateDir:                      valueOr(v.GetString("state-dir"), defaultStateDir),
+		DownloadDir:                   downloadDir,
+		LogLevel:                      level,
+		NodeName:                      strings.TrimSpace(v.GetString("node-name")),
+		ListenPort:                    listenPort,
+		MaxConcurrentTasks:            maxConcurrentTasks,
+		UploadConcurrency:             uploadConcurrency,
+		PartSizeBytes:                 partSizeBytes,
+		ProgressInterval:              progressInterval,
+		PingInterval:                  pingInterval,
+		Seed:                          engine.SeedPolicy{Ratio: seedRatio, Time: seedTime},
+		TorrentStall:                  engine.StallLimits{Metadata: metadataStall, Progress: progressStall},
+		AutoUpdate:                    v.GetBool("auto-update"),
+		UpdateChannel:                 updateChannel,
+		UpdateCheckInterval:           updateCheckInterval,
+		LanServe:                      v.GetBool("lan-serve"),
+		LanListen:                     valueOr(v.GetString("lan-listen"), lanserve.DefaultListenAddr),
+		LanURL:                        strings.TrimSpace(v.GetString("lan-url")),
+		LanIPAttestURL:                strings.TrimSpace(v.GetString("lan-ip-attest-url")),
+		LanCacheDir:                   lanCacheDir,
+		LanCacheMaxGB:                 lanCacheMaxGB,
+		LanCacheConcurrency:           lanCacheConcurrency,
+		LanCachePerStorageConcurrency: lanCachePerStorageConcurrency,
+		LanWatchDirs:                  lanWatchDirs,
 	}
 
 	airtroveURL := strings.TrimSpace(v.GetString("airtrove-url"))
@@ -570,14 +580,15 @@ func serve(ctx context.Context, cfg nodeConfig, logger *slog.Logger) error {
 	var lanSrv *lanserve.Server
 	if cfg.LanServe {
 		lanSrv, err = lanserve.New(lanserve.Config{
-			ListenAddr:          cfg.LanListen,
-			LanURL:              cfg.LanURL,
-			CacheDir:            cfg.LanCacheDir,
-			CacheMaxBytes:       cfg.LanCacheMaxGB * 1024 * 1024 * 1024,
-			PrefetchConcurrency: cfg.LanCacheConcurrency,
-			WatchDirs:           cfg.LanWatchDirs,
-			IPAttestURL:         cfg.LanIPAttestURL,
-			Logger:              logger,
+			ListenAddr:                    cfg.LanListen,
+			LanURL:                        cfg.LanURL,
+			CacheDir:                      cfg.LanCacheDir,
+			CacheMaxBytes:                 cfg.LanCacheMaxGB * 1024 * 1024 * 1024,
+			PrefetchConcurrency:           cfg.LanCacheConcurrency,
+			PrefetchPerStorageConcurrency: cfg.LanCachePerStorageConcurrency,
+			WatchDirs:                     cfg.LanWatchDirs,
+			IPAttestURL:                   cfg.LanIPAttestURL,
+			Logger:                        logger,
 		})
 		if err != nil {
 			return fmt.Errorf("start LAN direct play server: %w", err)

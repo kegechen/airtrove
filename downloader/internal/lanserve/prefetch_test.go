@@ -171,10 +171,11 @@ func TestPrefetchConcurrencyRunsInParallel(t *testing.T) {
 	const workers = 8
 	cacheDir := t.TempDir()
 	srv, err := New(Config{
-		LanURL:              "http://192.168.10.10:18920",
-		CacheDir:            cacheDir,
-		CacheMaxBytes:       10 * 1024 * 1024,
-		PrefetchConcurrency: workers,
+		LanURL:                        "http://192.168.10.10:18920",
+		CacheDir:                      cacheDir,
+		CacheMaxBytes:                 10 * 1024 * 1024,
+		PrefetchConcurrency:           workers,
+		PrefetchPerStorageConcurrency: workers,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -274,5 +275,245 @@ func TestPrefetchConcurrencyRunsInParallel(t *testing.T) {
 	st := srv.CacheStatus()
 	if st.CachedCount != workers || st.CacheUsedBytes != int64(workers*len(payload)) {
 		t.Fatalf("expected %d cached files, got %+v", workers, st)
+	}
+	if st.PrefetchConcurrency != workers || st.PerStorageConcurrency != workers {
+		t.Fatalf("expected concurrency metadata %d/%d, got %d/%d", workers, workers, st.PrefetchConcurrency, st.PerStorageConcurrency)
+	}
+}
+
+func TestPrefetchPerStorageConcurrencyCap(t *testing.T) {
+	cacheDir := t.TempDir()
+	srv, err := New(Config{
+		LanURL:                        "http://192.168.10.10:18920",
+		CacheDir:                      cacheDir,
+		CacheMaxBytes:                 10 * 1024 * 1024,
+		PrefetchConcurrency:           8,
+		PrefetchPerStorageConcurrency: 3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.prefetch.allowLoopback = true
+	srv.prefetch.minDiskFree = 0
+	srv.prefetch.cdnClient = srv.prefetch.buildCDNClient()
+
+	payload := []byte("0123456789abcdef")
+	var aliyunActive, aliyunPeak, quarkActive, quarkPeak atomic.Int32
+	sixArrived := make(chan struct{})
+	release := make(chan struct{})
+	var closeSix, closeRelease sync.Once
+	unlock := func() { closeRelease.Do(func() { close(release) }) }
+	defer unlock()
+
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		isAliyun := strings.HasPrefix(r.URL.Path, "/aliyun/")
+		if isAliyun {
+			cur := aliyunActive.Add(1)
+			for {
+				prev := aliyunPeak.Load()
+				if cur <= prev || aliyunPeak.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer aliyunActive.Add(-1)
+		} else {
+			cur := quarkActive.Add(1)
+			for {
+				prev := quarkPeak.Load()
+				if cur <= prev || quarkPeak.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer quarkActive.Add(-1)
+		}
+		if aliyunActive.Load() == 3 && quarkActive.Load() == 3 {
+			closeSix.Do(func() { close(sixArrived) })
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer cdnSrv.Close()
+
+	linkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			FileID string `json:"fileId"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		prefix := "/quark/"
+		if strings.HasPrefix(req.FileID, "ali-") {
+			prefix = "/aliyun/"
+		}
+		_ = json.NewEncoder(w).Encode(prefetchLinkResponse{
+			URL:       cdnSrv.URL + prefix + req.FileID + ".mp4",
+			SizeBytes: int64(len(payload)),
+		})
+	}))
+	defer linkSrv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv.prefetch.startWorkers(ctx)
+	defer func() {
+		cancel()
+		srv.prefetch.waitWorkers()
+	}()
+
+	srv.RegisterSession("dl-1:key-1", SessionAuth{
+		LinkURL:  linkSrv.URL,
+		SignPOST: func(string) (http.Header, error) { return http.Header{"DPoP": []string{"proof"}}, nil },
+	})
+
+	var items []PrefetchItemInput
+	for i := 1; i <= 6; i++ {
+		items = append(items, PrefetchItemInput{
+			FileID: fmt.Sprintf("ali-%d", i), StorageID: "st-aliyun",
+			ObjectKey: fmt.Sprintf("A/ep%d.mp4", i), FileName: fmt.Sprintf("ali-%d.mp4", i),
+			SizeBytes: int64(len(payload)), Grant: "g",
+		})
+	}
+	for i := 1; i <= 3; i++ {
+		items = append(items, PrefetchItemInput{
+			FileID: fmt.Sprintf("qk-%d", i), StorageID: "st-quark",
+			ObjectKey: fmt.Sprintf("Q/ep%d.mp4", i), FileName: fmt.Sprintf("qk-%d.mp4", i),
+			SizeBytes: int64(len(payload)), Grant: "g",
+		})
+	}
+	srv.EnqueuePrefetch("dl-1:key-1", PrefetchRequest{Items: items})
+
+	select {
+	case <-sixArrived:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected 3 aliyun + 3 quark running concurrently, got peak ali=%d quark=%d", aliyunPeak.Load(), quarkPeak.Load())
+	}
+	// Give workers a brief moment to verify aliyun never exceeds cap of 3
+	time.Sleep(50 * time.Millisecond)
+	if peak := aliyunPeak.Load(); peak > 3 {
+		t.Fatalf("expected aliyun peak concurrency <= 3, got %d", peak)
+	}
+	unlock()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st := srv.CacheStatus()
+		if st.CachedCount == 9 && len(st.Active) == 0 && len(st.Queued) == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	st := srv.CacheStatus()
+	if st.CachedCount != 9 || len(st.RecentFailed) != 0 {
+		t.Fatalf("expected 9 cached and 0 failed, got cached=%d failed=%+v", st.CachedCount, st.RecentFailed)
+	}
+	if peak := aliyunPeak.Load(); peak > 3 {
+		t.Fatalf("expected aliyun peak concurrency <= 3 after full wave, got %d", peak)
+	}
+}
+
+func TestPrefetchThrottleRequeueAndRetryClearsFailure(t *testing.T) {
+	cacheDir := t.TempDir()
+	srv, err := New(Config{
+		LanURL:                        "http://192.168.10.10:18920",
+		CacheDir:                      cacheDir,
+		CacheMaxBytes:                 10 * 1024 * 1024,
+		PrefetchConcurrency:           2,
+		PrefetchPerStorageConcurrency: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.prefetch.allowLoopback = true
+	srv.prefetch.minDiskFree = 0
+	srv.prefetch.throttleBackoff = 15 * time.Millisecond
+	srv.prefetch.cdnClient = srv.prefetch.buildCDNClient()
+
+	payload := []byte("0123456789abcdef")
+	var transientCalls atomic.Int32
+	var hardFailEnabled atomic.Bool
+	hardFailEnabled.Store(true)
+
+	cdnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "transient") {
+			if transientCalls.Add(1) <= 2 {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+		} else if hardFailEnabled.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload)
+	}))
+	defer cdnSrv.Close()
+
+	linkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			FileID string `json:"fileId"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.NewEncoder(w).Encode(prefetchLinkResponse{
+			URL:       cdnSrv.URL + "/" + req.FileID + ".mp4",
+			SizeBytes: int64(len(payload)),
+		})
+	}))
+	defer linkSrv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv.prefetch.startWorkers(ctx)
+	defer func() {
+		cancel()
+		srv.prefetch.waitWorkers()
+	}()
+
+	srv.RegisterSession("dl-1:key-1", SessionAuth{
+		LinkURL:  linkSrv.URL,
+		SignPOST: func(string) (http.Header, error) { return http.Header{"DPoP": []string{"proof"}}, nil },
+	})
+
+	srv.EnqueuePrefetch("dl-1:key-1", PrefetchRequest{
+		Items: []PrefetchItemInput{
+			{FileID: "transient-1", StorageID: "st-a", ObjectKey: "A/t.mp4", FileName: "t.mp4", SizeBytes: int64(len(payload)), Grant: "g"},
+			{FileID: "hard-1", StorageID: "st-a", ObjectKey: "A/h.mp4", FileName: "h.mp4", SizeBytes: int64(len(payload)), Grant: "g"},
+		},
+	})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st := srv.CacheStatus()
+		if st.CachedCount == 1 && len(st.RecentFailed) == 1 && len(st.Active) == 0 && len(st.Queued) == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	st := srv.CacheStatus()
+	if st.CachedCount != 1 || len(st.RecentFailed) != 1 || st.RecentFailed[0].FileID != "hard-1" {
+		t.Fatalf("expected transient-1 cached and hard-1 failed, got %+v", st)
+	}
+
+	// Now allow hard-1 to succeed and re-enqueue; failure list should clear immediately and file should cache.
+	hardFailEnabled.Store(false)
+	srv.EnqueuePrefetch("dl-1:key-1", PrefetchRequest{
+		Items: []PrefetchItemInput{
+			{FileID: "hard-1", StorageID: "st-a", ObjectKey: "A/h.mp4", FileName: "h.mp4", SizeBytes: int64(len(payload)), Grant: "g"},
+		},
+	})
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st = srv.CacheStatus()
+		if st.CachedCount == 2 && len(st.RecentFailed) == 0 && len(st.Active) == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if st.CachedCount != 2 || len(st.RecentFailed) != 0 {
+		t.Fatalf("expected hard-1 cached and recentFailed cleared, got %+v", st)
 	}
 }

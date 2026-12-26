@@ -26,17 +26,18 @@ import (
 )
 
 const (
-	CapabilityName             = "lan_serve"
-	DefaultListenAddr          = ":18920"
-	DefaultCacheMaxBytes       = int64(200) * 1024 * 1024 * 1024
-	DefaultPrefetchConcurrency = 2
-	MaxPrefetchConcurrency     = 16
-	streamTokenTTL             = 6 * time.Hour
-	attestInterval             = 5 * time.Minute
-	attestTimeout              = 5 * time.Second
-	watchScanInterval          = 5 * time.Minute
-	minFuzzyMatchBytes         = int64(1024 * 1024)
-	indexFileName              = "lan-index.json"
+	CapabilityName                 = "lan_serve"
+	DefaultListenAddr              = ":18920"
+	DefaultCacheMaxBytes           = int64(200) * 1024 * 1024 * 1024
+	DefaultPrefetchConcurrency     = 2
+	DefaultPrefetchPerStorageLimit = 4
+	MaxPrefetchConcurrency         = 16
+	streamTokenTTL                 = 6 * time.Hour
+	attestInterval                 = 5 * time.Minute
+	attestTimeout                  = 5 * time.Second
+	watchScanInterval              = 5 * time.Minute
+	minFuzzyMatchBytes             = int64(1024 * 1024)
+	indexFileName                  = "lan-index.json"
 )
 
 var allowedMediaExts = map[string]string{
@@ -59,14 +60,15 @@ var allowedMediaExts = map[string]string{
 }
 
 type Config struct {
-	ListenAddr          string
-	LanURL              string
-	CacheDir            string
-	CacheMaxBytes       int64
-	PrefetchConcurrency int
-	WatchDirs           []string
-	IPAttestURL         string
-	Logger              *slog.Logger
+	ListenAddr                    string
+	LanURL                        string
+	CacheDir                      string
+	CacheMaxBytes                 int64
+	PrefetchConcurrency           int
+	PrefetchPerStorageConcurrency int
+	WatchDirs                     []string
+	IPAttestURL                   string
+	Logger                        *slog.Logger
 }
 
 type IPAttestation struct {
@@ -142,6 +144,11 @@ func New(cfg Config) (*Server, error) {
 		cfg.PrefetchConcurrency = DefaultPrefetchConcurrency
 	} else if cfg.PrefetchConcurrency > MaxPrefetchConcurrency {
 		cfg.PrefetchConcurrency = MaxPrefetchConcurrency
+	}
+	if cfg.PrefetchPerStorageConcurrency <= 0 {
+		cfg.PrefetchPerStorageConcurrency = DefaultPrefetchPerStorageLimit
+	} else if cfg.PrefetchPerStorageConcurrency > MaxPrefetchConcurrency {
+		cfg.PrefetchPerStorageConcurrency = MaxPrefetchConcurrency
 	}
 
 	lanBaseURL, err := resolveLanBaseURL(cfg.LanURL, cfg.ListenAddr)

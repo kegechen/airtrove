@@ -29,9 +29,19 @@ const (
 	defaultMinDiskFreeBytes = int64(1024 * 1024 * 1024) // 1 GiB safety reserve
 	maxPrefetchRetries      = 3
 	maxPrefetchRedirects    = 5
+	maxThrottleRequeues     = 4
+	defaultThrottleBackoff  = 15 * time.Second
+	maxThrottleBackoff      = 2 * time.Minute
 )
 
 var errIdleReadTimeout = errors.New("download stalled (idle read timeout)")
+
+type throttleError struct {
+	err error
+}
+
+func (e *throttleError) Error() string { return e.err.Error() }
+func (e *throttleError) Unwrap() error { return e.err }
 
 type SessionAuth struct {
 	LinkURL  string
@@ -90,14 +100,16 @@ type FailedPrefetchView struct {
 }
 
 type CacheStatusResponse struct {
-	LanURL         string               `json:"lanUrl"`
-	CacheUsedBytes int64                `json:"cacheUsedBytes"`
-	CacheMaxBytes  int64                `json:"cacheMaxBytes"`
-	CachedCount    int                  `json:"cachedCount"`
-	WatchCount     int                  `json:"watchCount"`
-	Active         []ActivePrefetchView `json:"active"`
-	Queued         []QueuedPrefetchView `json:"queued"`
-	RecentFailed   []FailedPrefetchView `json:"recentFailed"`
+	LanURL                string               `json:"lanUrl"`
+	CacheUsedBytes        int64                `json:"cacheUsedBytes"`
+	CacheMaxBytes         int64                `json:"cacheMaxBytes"`
+	CachedCount           int                  `json:"cachedCount"`
+	WatchCount            int                  `json:"watchCount"`
+	PrefetchConcurrency   int                  `json:"prefetchConcurrency"`
+	PerStorageConcurrency int                  `json:"perStorageConcurrency"`
+	Active                []ActivePrefetchView `json:"active"`
+	Queued                []QueuedPrefetchView `json:"queued"`
+	RecentFailed          []FailedPrefetchView `json:"recentFailed"`
 }
 
 type prefetchLinkResponse struct {
@@ -108,15 +120,17 @@ type prefetchLinkResponse struct {
 }
 
 type prefetchJob struct {
-	Sub       string
-	LocalID   string
-	Ext       string
-	FileID    string
-	StorageID string
-	ObjectKey string
-	FileName  string
-	SizeBytes int64
-	Grant     string
+	Sub        string
+	LocalID    string
+	Ext        string
+	FileID     string
+	StorageID  string
+	ObjectKey  string
+	FileName   string
+	SizeBytes  int64
+	Grant      string
+	Requeues   int
+	RetryAfter time.Time
 }
 
 type activePrefetch struct {
@@ -125,26 +139,29 @@ type activePrefetch struct {
 	totalBytes      int64
 	speedBps        int64
 	reservedBytes   int64
+	canceled        bool
 	cancel          context.CancelFunc
 }
 
 type prefetchManager struct {
-	srv     *Server
-	workers int
+	srv             *Server
+	workers         int
+	perStorageLimit int
 
-	mu            sync.Mutex
-	sessions      map[string]SessionAuth
-	queued        []prefetchJob
-	active        map[string]*activePrefetch // keyed by localID
-	recentFailed  []FailedPrefetchView
-	protectedIDs  map[string]struct{} // recently prefetched IDs protected from self-eviction in same wave
-	notify        chan struct{}
-	linkClient    *http.Client
-	cdnClient     *http.Client
-	idleTimeout   time.Duration
-	minDiskFree   int64
-	allowLoopback bool // test-only override for httptest.Server
-	wg            sync.WaitGroup
+	mu              sync.Mutex
+	sessions        map[string]SessionAuth
+	queued          []prefetchJob
+	active          map[string]*activePrefetch // keyed by localID
+	recentFailed    []FailedPrefetchView
+	protectedIDs    map[string]struct{} // recently prefetched IDs protected from self-eviction in same wave
+	notify          chan struct{}
+	linkClient      *http.Client
+	cdnClient       *http.Client
+	idleTimeout     time.Duration
+	throttleBackoff time.Duration
+	minDiskFree     int64
+	allowLoopback   bool // test-only override for httptest.Server
+	wg              sync.WaitGroup
 }
 
 func newPrefetchManager(srv *Server) *prefetchManager {
@@ -154,16 +171,24 @@ func newPrefetchManager(srv *Server) *prefetchManager {
 	} else if workers > MaxPrefetchConcurrency {
 		workers = MaxPrefetchConcurrency
 	}
+	perStorage := srv.cfg.PrefetchPerStorageConcurrency
+	if perStorage <= 0 {
+		perStorage = DefaultPrefetchPerStorageLimit
+	} else if perStorage > MaxPrefetchConcurrency {
+		perStorage = MaxPrefetchConcurrency
+	}
 	pm := &prefetchManager{
-		srv:          srv,
-		workers:      workers,
-		sessions:     make(map[string]SessionAuth),
-		active:       make(map[string]*activePrefetch),
-		protectedIDs: make(map[string]struct{}),
-		notify:       make(chan struct{}, workers),
-		linkClient:   &http.Client{Timeout: 20 * time.Second},
-		idleTimeout:  defaultIdleReadTimeout,
-		minDiskFree:  defaultMinDiskFreeBytes,
+		srv:             srv,
+		workers:         workers,
+		perStorageLimit: perStorage,
+		sessions:        make(map[string]SessionAuth),
+		active:          make(map[string]*activePrefetch),
+		protectedIDs:    make(map[string]struct{}),
+		notify:          make(chan struct{}, workers),
+		linkClient:      &http.Client{Timeout: 20 * time.Second},
+		idleTimeout:     defaultIdleReadTimeout,
+		throttleBackoff: defaultThrottleBackoff,
+		minDiskFree:     defaultMinDiskFreeBytes,
 	}
 	pm.cdnClient = pm.buildCDNClient()
 	return pm
@@ -244,8 +269,11 @@ func (s *Server) UnregisterSession(sub string) {
 	pm.queued = kept
 	var cancels []context.CancelFunc
 	for _, act := range pm.active {
-		if act.job.Sub == sub && act.cancel != nil {
-			cancels = append(cancels, act.cancel)
+		if act.job.Sub == sub {
+			act.canceled = true
+			if act.cancel != nil {
+				cancels = append(cancels, act.cancel)
+			}
 		}
 	}
 	pm.mu.Unlock()
@@ -272,6 +300,7 @@ func (s *Server) EnqueuePrefetch(sub string, req PrefetchRequest) PrefetchRespon
 	for _, q := range pm.queued {
 		queuedIDs[q.LocalID] = true
 	}
+	clearFailed := make(map[string]bool)
 
 	for _, item := range req.Items {
 		ext := strings.ToLower(filepath.Ext(strings.TrimSpace(item.FileName)))
@@ -286,10 +315,16 @@ func (s *Server) EnqueuePrefetch(sub string, req PrefetchRequest) PrefetchRespon
 		localID := makeLocalID("cache", item.StorageID+"\x00"+normalizeObjectKey(item.ObjectKey))
 		if s.hasValidCachedEntry(localID) {
 			resp.SkippedCached++
+			if item.FileID != "" {
+				clearFailed[item.FileID] = true
+			}
 			continue
 		}
 		if pm.active[localID] != nil || queuedIDs[localID] {
 			resp.SkippedActive++
+			if item.FileID != "" {
+				clearFailed[item.FileID] = true
+			}
 			continue
 		}
 		if len(pm.queued) >= maxPrefetchQueue {
@@ -307,7 +342,19 @@ func (s *Server) EnqueuePrefetch(sub string, req PrefetchRequest) PrefetchRespon
 			Grant:     item.Grant,
 		})
 		queuedIDs[localID] = true
+		if item.FileID != "" {
+			clearFailed[item.FileID] = true
+		}
 		resp.Queued++
+	}
+	if len(clearFailed) > 0 && len(pm.recentFailed) > 0 {
+		kept := pm.recentFailed[:0]
+		for _, fail := range pm.recentFailed {
+			if !clearFailed[fail.FileID] {
+				kept = append(kept, fail)
+			}
+		}
+		pm.recentFailed = kept
 	}
 	if resp.Queued > 0 {
 		pm.signalNLocked(resp.Queued)
@@ -334,6 +381,7 @@ func (s *Server) CancelPrefetch(req CancelRequest) CancelResponse {
 	for _, act := range pm.active {
 		if targetFileID == "" || act.job.FileID == targetFileID {
 			resp.CanceledActive++
+			act.canceled = true
 			if act.cancel != nil {
 				cancels = append(cancels, act.cancel)
 			}
@@ -392,14 +440,16 @@ func (s *Server) CacheStatus() CacheStatusResponse {
 	})
 
 	return CacheStatusResponse{
-		LanURL:         s.lanBaseURL,
-		CacheUsedBytes: used,
-		CacheMaxBytes:  s.cfg.CacheMaxBytes,
-		CachedCount:    cachedCount,
-		WatchCount:     watchCount,
-		Active:         active,
-		Queued:         queued,
-		RecentFailed:   failed,
+		LanURL:                s.lanBaseURL,
+		CacheUsedBytes:        used,
+		CacheMaxBytes:         s.cfg.CacheMaxBytes,
+		CachedCount:           cachedCount,
+		WatchCount:            watchCount,
+		PrefetchConcurrency:   pm.workers,
+		PerStorageConcurrency: pm.perStorageLimit,
+		Active:                active,
+		Queued:                queued,
+		RecentFailed:          failed,
 	}
 }
 
@@ -439,10 +489,27 @@ func (pm *prefetchManager) waitWorkers() {
 
 func (pm *prefetchManager) workerLoop(ctx context.Context) {
 	for {
-		jobCtx, job, act, ok := pm.popNext(ctx)
+		jobCtx, job, act, waitUntil, ok := pm.popNext(ctx)
 		if !ok {
 			if ctx.Err() != nil {
 				return
+			}
+			if !waitUntil.IsZero() {
+				wait := time.Until(waitUntil)
+				if wait <= 0 {
+					continue
+				}
+				timer := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-pm.notify:
+					timer.Stop()
+					continue
+				case <-timer.C:
+					continue
+				}
 			}
 			select {
 			case <-ctx.Done():
@@ -455,14 +522,39 @@ func (pm *prefetchManager) workerLoop(ctx context.Context) {
 	}
 }
 
-func (pm *prefetchManager) popNext(parent context.Context) (context.Context, prefetchJob, *activePrefetch, bool) {
+func (pm *prefetchManager) popNext(parent context.Context) (context.Context, prefetchJob, *activePrefetch, time.Time, bool) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	if parent.Err() != nil || len(pm.queued) == 0 {
-		return nil, prefetchJob{}, nil, false
+		return nil, prefetchJob{}, nil, time.Time{}, false
 	}
-	job := pm.queued[0]
-	pm.queued = pm.queued[1:]
+	activeByStorage := make(map[string]int, len(pm.active))
+	for _, act := range pm.active {
+		activeByStorage[act.job.StorageID]++
+	}
+
+	now := time.Now()
+	pickIdx := -1
+	var earliestDelay time.Time
+	for i, candidate := range pm.queued {
+		if pm.perStorageLimit > 0 && candidate.StorageID != "" && activeByStorage[candidate.StorageID] >= pm.perStorageLimit {
+			continue
+		}
+		if !candidate.RetryAfter.IsZero() && candidate.RetryAfter.After(now) {
+			if earliestDelay.IsZero() || candidate.RetryAfter.Before(earliestDelay) {
+				earliestDelay = candidate.RetryAfter
+			}
+			continue
+		}
+		pickIdx = i
+		break
+	}
+	if pickIdx < 0 {
+		return nil, prefetchJob{}, nil, earliestDelay, false
+	}
+
+	job := pm.queued[pickIdx]
+	pm.queued = append(pm.queued[:pickIdx], pm.queued[pickIdx+1:]...)
 	jobCtx, cancel := context.WithCancel(parent)
 	act := &activePrefetch{
 		job:           job,
@@ -474,7 +566,7 @@ func (pm *prefetchManager) popNext(parent context.Context) (context.Context, pre
 	if len(pm.queued) > 0 {
 		pm.signalLocked()
 	}
-	return jobCtx, job, act, true
+	return jobCtx, job, act, time.Time{}, true
 }
 
 func (pm *prefetchManager) runJob(jobCtx context.Context, job prefetchJob, act *activePrefetch) {
@@ -482,16 +574,30 @@ func (pm *prefetchManager) runJob(jobCtx context.Context, job prefetchJob, act *
 	auth, hasAuth := pm.sessions[job.Sub]
 	cancel := act.cancel
 	pm.mu.Unlock()
+	var requeueJob *prefetchJob
+	var requeueErrMsg string
 	defer func() {
-		if cancel != nil {
-			cancel()
-		}
 		pm.mu.Lock()
 		delete(pm.active, job.LocalID)
+		if requeueJob != nil && !act.canceled && jobCtx.Err() == nil {
+			if _, ok := pm.sessions[requeueJob.Sub]; ok {
+				if len(pm.queued) < maxPrefetchQueue {
+					pm.queued = append(pm.queued, *requeueJob)
+				} else {
+					pm.recordFailureLocked(job, requeueErrMsg)
+				}
+			}
+		}
+		if len(pm.queued) > 0 {
+			pm.signalLocked()
+		}
 		if len(pm.active) == 0 && len(pm.queued) == 0 {
 			clear(pm.protectedIDs)
 		}
 		pm.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
 	}()
 
 	if jobCtx.Err() != nil {
@@ -526,6 +632,26 @@ func (pm *prefetchManager) runJob(jobCtx context.Context, job prefetchJob, act *
 	written, expectedSize, err := pm.downloadWithResume(jobCtx, auth, job, act, tmpPath)
 	if err != nil {
 		if jobCtx.Err() != nil {
+			return
+		}
+		var thErr *throttleError
+		if errors.As(err, &thErr) && job.Requeues < maxThrottleRequeues {
+			delay := pm.throttleBackoff << job.Requeues
+			if delay > maxThrottleBackoff {
+				delay = maxThrottleBackoff
+			}
+			nextJob := job
+			nextJob.Requeues++
+			nextJob.RetryAfter = time.Now().Add(delay)
+			requeueJob = &nextJob
+			requeueErrMsg = sanitizeError(err)
+			pm.srv.logger.Info("LAN prefetch throttled; re-queuing with backoff",
+				"fileId", job.FileID,
+				"fileName", job.FileName,
+				"requeue", nextJob.Requeues,
+				"backoff", delay,
+				"error", requeueErrMsg,
+			)
 			return
 		}
 		pm.recordFailure(job, sanitizeError(err))
@@ -626,7 +752,11 @@ func (pm *prefetchManager) fetchFreshLink(ctx context.Context, auth SessionAuth,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("prefetch link refused (HTTP %d)", resp.StatusCode)
+		err := fmt.Errorf("prefetch link refused (HTTP %d)", resp.StatusCode)
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			return nil, &throttleError{err: err}
+		}
+		return nil, err
 	}
 	var out prefetchLinkResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 32*1024)).Decode(&out); err != nil {
@@ -761,14 +891,25 @@ func (pm *prefetchManager) downloadAttempt(
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return offset, expectedSize, false, fmt.Errorf("upstream drive refused download (HTTP %d); refresh drive authorization", resp.StatusCode)
+		err := fmt.Errorf("upstream drive refused download (HTTP %d); refresh drive authorization", resp.StatusCode)
+		if resp.StatusCode == http.StatusForbidden && offset == 0 {
+			return offset, expectedSize, false, &throttleError{err: err}
+		}
+		return offset, expectedSize, false, err
 	}
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
 		_ = os.Truncate(tmpPath, 0)
 		return 0, expectedSize, true, errors.New("range not satisfiable; restarting from byte 0")
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		return offset, expectedSize, resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests, fmt.Errorf("upstream HTTP %d", resp.StatusCode)
+		err := fmt.Errorf("upstream HTTP %d", resp.StatusCode)
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			if offset == 0 {
+				return offset, expectedSize, false, &throttleError{err: err}
+			}
+			return offset, expectedSize, true, err
+		}
+		return offset, expectedSize, false, err
 	}
 
 	var declaredTotal int64
@@ -900,6 +1041,10 @@ func (pm *prefetchManager) commitFile(job prefetchJob, tmpPath, dstPath string, 
 func (pm *prefetchManager) recordFailure(job prefetchJob, msg string) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
+	pm.recordFailureLocked(job, msg)
+}
+
+func (pm *prefetchManager) recordFailureLocked(job prefetchJob, msg string) {
 	pm.recentFailed = append([]FailedPrefetchView{{
 		FileID:   job.FileID,
 		FileName: job.FileName,

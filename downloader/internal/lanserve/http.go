@@ -67,6 +67,7 @@ func (s *Server) Run(ctx context.Context) error {
 		"lanUrl", s.lanBaseURL,
 		"cacheDir", s.cacheRoot,
 		"prefetchConcurrency", s.prefetch.workers,
+		"perStorageConcurrency", s.prefetch.perStorageLimit,
 		"watchDirs", len(s.watchRoots),
 	)
 
