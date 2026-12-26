@@ -69,7 +69,11 @@ func (s *Server) Run(ctx context.Context) error {
 		"watchDirs", len(s.watchRoots),
 	)
 
-	go s.runBackgroundLoops(ctx)
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+
+	go s.runBackgroundLoops(runCtx)
+	s.prefetch.startWorkers(runCtx)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -81,11 +85,15 @@ func (s *Server) Run(ctx context.Context) error {
 
 	select {
 	case <-ctx.Done():
+		runCancel()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
+		s.prefetch.waitWorkers()
 		return nil
 	case err := <-errCh:
+		runCancel()
+		s.prefetch.waitWorkers()
 		return err
 	}
 }

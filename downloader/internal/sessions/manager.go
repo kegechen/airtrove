@@ -595,7 +595,25 @@ func (m *Manager) serve(ctx context.Context, s *session, log *slog.Logger) {
 		Logger:       log,
 	}
 	if m.cfg.Lan != nil {
-		m.cfg.Lan.RegisterSub(target.Attachment.DownloaderID + ":" + m.cfg.Key.Thumbprint())
+		lanSub := target.Attachment.DownloaderID + ":" + m.cfg.Key.Thumbprint()
+		if linkURL, err := lanserve.DeriveLanLinkURL(target.SessionURL, target.Attachment.DownloaderID); err == nil {
+			key := m.cfg.Key
+			m.cfg.Lan.RegisterSession(lanSub, lanserve.SessionAuth{
+				LinkURL: linkURL,
+				SignPOST: func(targetURL string) (http.Header, error) {
+					proof, err := key.Proof(http.MethodPost, targetURL, time.Now())
+					if err != nil {
+						return nil, err
+					}
+					header := http.Header{}
+					header.Set("DPoP", proof)
+					return header, nil
+				},
+			})
+			defer m.cfg.Lan.UnregisterSession(lanSub)
+		} else {
+			m.cfg.Lan.RegisterSub(lanSub)
+		}
 		clientCfg.Capabilities = []string{
 			protocol.SourceTypeMagnet,
 			protocol.SourceTypeTorrentURL,

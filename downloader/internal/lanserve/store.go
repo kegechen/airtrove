@@ -122,6 +122,7 @@ type Server struct {
 	attestBySub   map[string]*attestCache
 	attestAttempt map[string]time.Time
 	subSet        map[string]struct{}
+	prefetch      *prefetchManager
 }
 
 func New(cfg Config) (*Server, error) {
@@ -193,6 +194,8 @@ func New(cfg Config) (*Server, error) {
 		attestAttempt: make(map[string]time.Time),
 		subSet:        make(map[string]struct{}),
 	}
+	s.prefetch = newPrefetchManager(s)
+	s.cleanOrphanTemps()
 	s.loadCacheIndex()
 	s.ScanWatchDirs()
 	return s, nil
@@ -299,6 +302,10 @@ func (s *Server) recordCachedEntry(localID, dstPath, storageID, objectKey, fileN
 }
 
 func (s *Server) evictLocked(protectID string) {
+	s.evictLockedWithProtected(protectID, nil)
+}
+
+func (s *Server) evictLockedWithProtected(protectID string, extraProtected map[string]struct{}) {
 	if s.cfg.CacheMaxBytes <= 0 || s.cacheRoot == "" {
 		return
 	}
@@ -322,6 +329,9 @@ func (s *Server) evictLocked(protectID string) {
 			break
 		}
 		if entry.LocalID == protectID || s.activeStreams[entry.LocalID] > 0 {
+			continue
+		}
+		if _, protected := extraProtected[entry.LocalID]; protected {
 			continue
 		}
 		if err := os.Remove(entry.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {

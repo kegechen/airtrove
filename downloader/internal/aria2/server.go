@@ -47,10 +47,16 @@ var readMethods = []string{
 	"aria2.getVersion",
 	"aria2.getSessionInfo",
 	"airtrove.getPieceHashes",
-	"airtrove.lanResolve",
 	"system.multicall",
 	"system.listMethods",
 	"system.listNotifications",
+}
+
+var lanMethods = []string{
+	"airtrove.lanResolve",
+	"airtrove.lanPrefetch",
+	"airtrove.lanCacheStatus",
+	"airtrove.lanPrefetchCancel",
 }
 
 var writeMethods = []string{
@@ -105,10 +111,13 @@ type Source interface {
 }
 
 type Server struct {
-	Source     Source
-	Version    string
-	SessionID  string
-	LanResolve func(params []json.RawMessage) (any, *Error)
+	Source            Source
+	Version           string
+	SessionID         string
+	LanResolve        func(params []json.RawMessage) (any, *Error)
+	LanPrefetch       func(params []json.RawMessage) (any, *Error)
+	LanCacheStatus    func(params []json.RawMessage) (any, *Error)
+	LanPrefetchCancel func(params []json.RawMessage) (any, *Error)
 }
 
 type Error struct {
@@ -184,6 +193,21 @@ func (s *Server) Call(method string, params []json.RawMessage) (any, *Error) {
 			return nil, &Error{Code: 1, Message: "LAN direct play is not enabled on this node"}
 		}
 		return s.LanResolve(params)
+	case "airtrove.lanPrefetch":
+		if s.LanPrefetch == nil {
+			return nil, &Error{Code: 1, Message: "LAN direct play is not enabled on this node"}
+		}
+		return s.LanPrefetch(params)
+	case "airtrove.lanCacheStatus":
+		if s.LanCacheStatus == nil {
+			return nil, &Error{Code: 1, Message: "LAN direct play is not enabled on this node"}
+		}
+		return s.LanCacheStatus(params)
+	case "airtrove.lanPrefetchCancel":
+		if s.LanPrefetchCancel == nil {
+			return nil, &Error{Code: 1, Message: "LAN direct play is not enabled on this node"}
+		}
+		return s.LanPrefetchCancel(params)
 	case "aria2.getOption":
 		return s.withDownload(params, func(d Download) any { return map[string]string{"dir": d.Dir} })
 	case "aria2.getGlobalOption":
@@ -197,7 +221,7 @@ func (s *Server) Call(method string, params []json.RawMessage) (any, *Error) {
 	case "system.multicall":
 		return s.multicall(params)
 	case "system.listMethods":
-		return slices.Concat(readMethods, writeMethods), nil
+		return slices.Concat(readMethods, lanMethods, writeMethods), nil
 	case "system.listNotifications":
 		return notifications, nil
 	}

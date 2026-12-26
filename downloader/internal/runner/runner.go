@@ -225,6 +225,28 @@ func New(cfg Config, eng DownloadEngine, up DirectUploader) *Runner {
 			}
 			return cfg.Lan.Resolve(cfg.LanSub, req), nil
 		}
+		r.rpc.LanPrefetch = func(params []json.RawMessage) (any, *aria2.Error) {
+			if len(params) < 1 {
+				return nil, &aria2.Error{Code: 1, Message: "missing prefetch request"}
+			}
+			var req lanserve.PrefetchRequest
+			if err := json.Unmarshal(params[0], &req); err != nil {
+				return nil, &aria2.Error{Code: 1, Message: fmt.Sprintf("invalid prefetch request: %v", err)}
+			}
+			return cfg.Lan.EnqueuePrefetch(cfg.LanSub, req), nil
+		}
+		r.rpc.LanCacheStatus = func(_ []json.RawMessage) (any, *aria2.Error) {
+			return cfg.Lan.CacheStatus(), nil
+		}
+		r.rpc.LanPrefetchCancel = func(params []json.RawMessage) (any, *aria2.Error) {
+			var req lanserve.CancelRequest
+			if len(params) >= 1 {
+				if err := json.Unmarshal(params[0], &req); err != nil {
+					return nil, &aria2.Error{Code: 1, Message: fmt.Sprintf("invalid cancel request: %v", err)}
+				}
+			}
+			return cfg.Lan.CancelPrefetch(req), nil
+		}
 	}
 	return r
 }
